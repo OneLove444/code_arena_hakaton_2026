@@ -162,6 +162,14 @@ def test_complexity_constant():
     assert est.model == "O(1)"
 
 
+def test_complexity_insufficient_data():
+    # Two points are not enough for a trustworthy curve -> unknown, inf error.
+    samples = [_bm(10, 0.01), _bm(50, 0.05)]
+    est = ComplexityAnalyzer().estimate(samples)
+    assert est.model == "unknown"
+    assert math.isinf(est.error)
+
+
 def test_complexity_empty():
     est = ComplexityAnalyzer().estimate([])
     assert est.model == "unknown"

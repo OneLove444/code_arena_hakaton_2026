@@ -27,3 +27,23 @@ def test_too_few_points():
     label, scores = estimate_complexity(_pts([(10, 1.0)]))
     assert label is None
     assert scores == {}
+
+
+def test_linear_with_constant_overhead():
+    # t(n) = 1000 + n must be recognized as O(n), not O(log n).
+    pairs = [(80, 1080), (200, 1200), (500, 1500)]
+    label, scores = estimate_complexity(_pts(pairs))
+    assert label == "O(n)"
+    assert scores["O(n)"] <= 1e-9
+
+
+def test_two_points_is_insufficient():
+    label, scores = estimate_complexity(_pts([(100, 100), (200, 200)]))
+    assert label is None
+    assert scores == {}
+
+
+def test_quadratic():
+    pairs = [(80, 6400), (200, 40000), (500, 250000)]
+    label, _ = estimate_complexity(_pts(pairs))
+    assert label == "O(n²)"
