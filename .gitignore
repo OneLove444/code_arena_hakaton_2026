@@ -2,3 +2,7 @@ __pycache__/
 *.py[cod]
 .venv/
 /demo.html
+.pytest_cache/
+/.arena/
+/reports/
+*.egg-info/

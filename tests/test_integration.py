@@ -8,7 +8,7 @@ from codearena.core.plugins import Checker, Generator, Reporter
 from codearena.demo import MockDashboard, mock_experiment
 from codearena.reporting.dashboard import Dashboard, JsonReporter
 from codearena.testing.checker import CorrectnessChecker
-from codearena.testing.generator import TestGenerator
+from codearena.testing.generator import TestGenerator as CaseGenerator
 
 
 class Contracts(unittest.TestCase):
@@ -19,7 +19,7 @@ class Contracts(unittest.TestCase):
 
     def test_plugins(self):
         for interface, implementation, method in [
-            (Generator, TestGenerator, "generate"),
+            (Generator, CaseGenerator, "generate"),
             (Checker, CorrectnessChecker, "check"),
             (Reporter, Dashboard, "render"),
             (Reporter, JsonReporter, "render"),
