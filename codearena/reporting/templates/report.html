@@ -8,15 +8,20 @@
 <main>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if upload_token %}
-<details class="manual" {% if manual %}open{% endif %}><summary>Быстрая проверка · один файл .py</summary>
-<p>Для доверенных файлов участников. Функция должна вернуть значение JSON. Лимит запуска — 3 секунды.</p>
+<details class="manual" {% if manual %}open{% endif %}><summary>Быстрая проверка · один вызов функции</summary>
+<p>Задайте собственный пример. Для автотестов и сравнения с эталоном откройте <a href="/new">новый эксперимент</a>.</p>
 <form action="/execute{% if run_id %}?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}{% endif %}" method="post" enctype="multipart/form-data">
 <input type="hidden" name="token" value="{{ upload_token }}">
-<label>Файл решения <input name="solution" type="file" accept=".py" required></label>
 <label>Имя функции <input name="entrypoint" value="{{ fields.get('entrypoint','solve') }}" required></label>
-<label>Позиционные аргументы (JSON) <input name="args" value="{{ fields.get('args','[[3, 1, 2]]') }}" required></label>
-<label>Именованные аргументы (JSON) <input name="kwargs" value="{{ fields.get('kwargs','{}') }}" required></label>
-<button>Запустить</button></form>
+<label>Лимит, с<input type="number" min="0.1" max="30" step="0.1" name="timeout" value="{{ fields.get('timeout','3') }}" required></label>
+<label class="wide">Код функции · Python<textarea placeholder="def solve(data):&#10;    return sorted(data)" name="code" rows="5" spellcheck="false">{{ fields.get('code','') }}</textarea></label>
+<label class="wide">Или выберите файл вместо кода<input name="solution" type="file" accept=".py"></label>
+<label>Аргументы по порядку (JSON)<input name="args" value="{{ fields.get('args','[[3, 1, 2]]') }}" required></label>
+<label id="named">Параметры по имени (JSON)<input name="kwargs" value="{{ fields.get('kwargs','{}') }}" required></label>
+<button>Проверить функцию</button>
+<small class="wide">[[3, 1, 2]] передаёт один список. [3, 1, 2] передаёт три числа. <span id="kw-example">Для reverse=True укажите {"reverse": true}, иначе оставьте {}.</span></small>
+<small class="wide">Лимит включает запуск процесса и загрузку кода. По истечении времени процесс остановится. Запускайте только знакомый код, он получает ваши права на компьютере.</small>
+</form>
 {% if execution %}<h3>{{ execution.solution_id }} · {{ execution.status.value }}</h3>
 {% if execution.error %}<pre>{{ execution.error }}</pre>{% else %}<pre>{{ execution.output|tojson }}</pre>{% endif %}
 {% if execution.stdout %}<h4>Вывод программы</h4><pre>{{ execution.stdout }}</pre>{% endif %}
@@ -38,7 +43,7 @@
 {% else %}<p>Загрузите отчёт JSON или выполните локальный пример.</p><code>python examples/sorting_contest.py</code>{% endif %}
 </section>
 {% else %}
-<div class="row"><div><h1>{{ run.task }}</h1>
+<div id="results"><div class="row"><div><h1>{{ run.task }}</h1>
 <span>{{ run.timestamp[:19]|replace('T',' ') }} · Seed {{ run.seed }} · Повторов {{ run.repeats }} · Лимит {{ run.timeout }} с</span></div>
 {% if online %}<div class="actions">
 {% for fmt in ['html','json'] %}<a class="button" href="/?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}&amp;download={{ fmt }}">↓ {{ fmt|upper }}</a>{% endfor %}
@@ -57,18 +62,21 @@
 <span>Память <output id="wm">{{ 100-w }}%</output></span>
 <button>Применить</button></form>
 {% endif %}</div>
-<p>Применённые веса · {% for key,value in run.weights.items() %}{{ {'time':'время','memory':'память'}.get(key,key) }} {{ '%g'|format(value*100) }}% {% endfor %}</p>
-<div class="scroll"><table><thead><tr><th>Место</th><th>Решение</th><th>Тесты</th><th>Время, мс</th><th>Пик, КБ</th><th>Сложность</th><th>Статус</th></tr></thead>
+<span role="status" id="weight-status"></span><p>Применённые веса · {% for key,value in run.weights.items() %}{{ {'time':'время','memory':'память'}.get(key,key) }} {{ '%g'|format(value*100) }}% {% endfor %}</p>
+<div class="scroll"><table><thead><tr><th>Место</th><th>Решение</th><th>Тесты</th><th>Время, мс</th><th>Память, КиБ</th><th>Балл</th><th>Сложность</th><th>Статус</th></tr></thead>
 <tbody>{% for s in run.solutions %}
 <tr><td>{{ s.rank or '·' }}</td><td><strong>{{ s.name }}</strong></td><td>{{ s.tests_label }}</td>
-<td>{{ number(time(s)) }}</td><td>{{ number(s.peak_memory_kb) }}</td><td>{{ s.complexity or 'н/д' }}</td>
+<td>{{ number(time(s)) }}</td><td>{{ number(s.peak_memory_kb) }}</td><td>{{ number(s.score) }}</td><td>{{ s.complexity or 'н/д' }}</td>
 <td>{% if s.eligible %}<em>Пройдено</em>{% else %}<em class="bad">{{ 'Таймаут' if s.timeout else 'Ошибка' if s.crashed else 'Вне рейтинга' }}</em>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
-<small>Время на максимальном размере входа, пиковая память по всем размерам.</small></section>
+<details><summary>Как считается рейтинг</summary>
+<p>Участвуют решения, прошедшие тесты. Время берём по медиане повторов на самом большом входе. Память измеряем отдельно по пику выделений Python среди всех размеров.</p>
+<p>Каждую метрику приводим к шкале от 0 до 1. Лучшее значение получает 0, худшее получает 1. При одинаковых замерах все получают 0. Балл равен сумме значений с учётом весов. Чем он меньше, тем выше место.</p>
+<p>При весе времени 100% учитывается только скорость. Смена весов не запускает тесты повторно.</p></details></section>
 {% if run.solutions|selectattr('profile')|list %}
 <div class="legend">{% for s in run.solutions %}{% if s.profile %}<strong style="--color:{{ colors[loop.index0 % colors|length] }}">{{ s.name }}</strong>{% endif %}{% endfor %}</div>
 <div class="charts">
-{% for key,title in [('time_ms','Время, мс'),('memory_kb','Память, КБ')] %}
+{% for key,title in [('time_ms','Время, мс'),('memory_kb','Память, КиБ')] %}
 <section><h2>{{ title }}</h2><img alt="{{ title }} в зависимости от размера входа" src="data:image/png;base64,{{ chart(run,key) }}"></section>
 {% endfor %}</div>
 {% else %}<p>Нет замеров для графиков.</p>{% endif %}
@@ -80,5 +88,32 @@
 {% if s.counterexample %}<pre>{{ s.counterexample.format() }}</pre>{% endif %}
 {% if s.hotspots %}<pre>{{ s.hotspots }}</pre>{% endif %}</details>
 {% endif %}{% endfor %}
+</div>
+{% if online %}
+<script>
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!form.matches('.weights')) return;
+  event.preventDefault();
+  const url = new URL('/',location.origin);
+  url.search = new URLSearchParams(new FormData(form));
+  form.querySelector('button').disabled = true;
+  const message = document.querySelector('#weight-status');
+  message.textContent = 'Пересчитываем рейтинг…';
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error();
+    const page = new DOMParser().parseFromString(await response.text(),'text/html');
+    document.querySelector('#results').replaceWith(page.querySelector('#results'));
+    const quickForm = document.querySelector('.manual form');
+    if (quickForm) quickForm.action = '/execute' + url.search;
+    history.replaceState(null,'',url);
+  } catch {
+    form.querySelector('button').disabled = false;
+    message.textContent = 'Не удалось обновить рейтинг. Попробуйте ещё раз.';
+  }
+});
+</script>
+{% endif %}
 {% endif %}
 </main></html>

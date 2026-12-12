@@ -9,7 +9,7 @@ from typing import Any, Callable, get_args, get_origin, get_type_hints
 
 
 # ---------------------------------------------------------------------------
-# Plugin metaclass — custom metrics and generators register themselves
+# Plugin metaclass - custom metrics and generators register themselves
 # ---------------------------------------------------------------------------
 
 class PluginMeta(type):

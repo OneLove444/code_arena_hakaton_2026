@@ -72,3 +72,18 @@ def test_same_policy_for_both_upload_modes(tmp_path, client):
     assert readonly.post("/new").status_code == 403
     assert client.get("/new", environ_base={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
     assert client.post("/new", data={"token": "bad"}).status_code == 403
+
+
+def test_inline_call(client):
+    token = re.search(rb'name="token" value="([^"]+)"', client.get("/").data)[1].decode()
+    data = dict(
+        token=token,
+        code="def solve(a, b=1): return a + b",
+        entrypoint="solve",
+        args="[40]",
+        kwargs='{"b":2}',
+        timeout="5",
+    )
+    response = client.post("/execute", data=data)
+    assert "SUCCESS" in response.text and "<pre>42</pre>" in response.text
+    assert client.post("/execute", data={**data, "timeout": "nan"}).status_code == 400

@@ -1,4 +1,4 @@
-"""CodeArena — framework for algorithm contests."""
+"""CodeArena - framework for algorithm contests."""
 
 from .arena import Arena
 from .core.schemas import Array, Integer

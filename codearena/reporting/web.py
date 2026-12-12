@@ -169,8 +169,19 @@ def create_app(
     @app.post("/execute")
     def execute_upload():
         file = request.files.get("solution")
-        if file is None or not (file.filename or "").lower().endswith(".py"):
-            return page("Выберите файл .py."), 400
+        source = request.form.get("code", "").encode()
+        if file and file.filename:
+            if not file.filename.lower().endswith(".py"):
+                return page("Выберите файл .py."), 400
+            source = file.read()
+        if not source.strip():
+            return page("Введите функцию или выберите файл."), 400
+        try:
+            timeout = float(request.form.get("timeout", "3"))
+            if not 0.1 <= timeout <= 30:
+                raise ValueError
+        except ValueError:
+            return page("Укажите лимит от 0,1 до 30 секунд."), 400
         try:
             args = json.loads(request.form.get("args", "[]"))
             kwargs = json.loads(request.form.get("kwargs", "{}"))
@@ -178,13 +189,13 @@ def create_app(
                 raise ValueError
         except (ValueError, RecursionError):
             return page(
-                "Введите позиционные аргументы как JSON-массив, а именованные как JSON-объект."
+                "Введите аргументы по порядку в массиве JSON. Параметры по имени укажите в объекте JSON."
             ), 400
         entrypoint = request.form.get("entrypoint", "").strip()
         if not entrypoint.isidentifier():
-            return page("Укажите имя функции Python."), 400
+            return page("Проверьте имя функции."), 400
         case = TestCase("web", tuple(args), kwargs, "manual", len(args), 0)
-        result = execute_file(file.read(), entrypoint, case, RunConfig(timeout=3))
+        result = execute_file(source, entrypoint, case, RunConfig(timeout=timeout))
         return page(execution=result)
 
     @app.errorhandler(413)
