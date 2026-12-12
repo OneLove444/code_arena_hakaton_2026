@@ -51,6 +51,23 @@ nav{font-size:16px}
 .button{padding:9px}
 .weights{gap:8px}
 }
+.ny-countdown{
+position:fixed;right:18px;bottom:18px;z-index:20;
+min-width:148px;padding:10px 14px 12px;
+background:#0b3933;color:white;
+border:1px solid #7bb4a6;border-radius:14px;
+box-shadow:0 8px 24px #0b393366,0 0 0 1px #ffd17b33;
+font-variant-numeric:tabular-nums;text-align:left;
+}
+.ny-countdown .ny-label{
+display:block;color:#ffd17b;font-size:11px;letter-spacing:.08em;
+text-transform:uppercase;margin-bottom:2px;
+}
+.ny-countdown strong{display:block;font-size:16px;letter-spacing:.02em;margin:0}
+@media(max-width:740px){
+.ny-countdown{right:10px;bottom:10px;min-width:0;padding:8px 10px}
+.ny-countdown strong{font-size:14px}
+}
 .lights,.forest{display:block}
 header{background-image:radial-gradient(#ffffff88 1px,transparent 1.5px),radial-gradient(#ffffff55 1px,transparent 1.5px);background-size:95px 71px,51px 55px}
 nav strong span{color:#ffd17b;font-size:23px}

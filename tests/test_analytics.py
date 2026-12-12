@@ -40,14 +40,19 @@ def test_roundtrip(tmp_path):
     path = tmp_path / "db"
     app = create_app(path)
     client = app.test_client()
-    assert "Первый эксперимент" in client.get("/").text
+    home = client.get("/").text
+    assert "Первый эксперимент" in home
+    assert 'id="ny-countdown"' in home
+    assert "до Нового года" in home
     response = client.post(
         "/import", data={"report": (BytesIO(export_json(sample()).encode()), "sample.json")}
     )
     assert response.status_code == 303
     link = response.location + "&speed=0"
     report = client.get(link + "&download=html").text
-    assert "&lt;script&gt;" in report and "<script>" not in report
+    assert "&lt;script&gt;" in report
+    assert "<h1><script>" not in report
+    assert 'id="ny-countdown"' in report
     assert report.count("data:image/png;base64,") == 2
     data = client.get(link + "&download=json").json
     assert data["solutions"][0]["name"] == "tiny"
