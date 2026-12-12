@@ -192,47 +192,140 @@ def test_complexity_rejects_mixed_categories():
 # AdaptiveTesting
 # ---------------------------------------------------------------------------
 
-def test_adaptive_mutate_perturbs_size():
+def test_adaptive_mutate_keeps_size_and_changes_content():
     case = _case(100)
     mutated = AdaptiveTesting().mutate(case, seed=7)
-    assert mutated.size > 0
-    assert isinstance(mutated.size, int)
+    assert mutated.size == 100
+    assert len(mutated.args[0]) == mutated.size
+    assert mutated.args[0] != case.args[0]
 
 
 def test_adaptive_mutate_size_matches_actual():
-    # Reported size must equal the actual length of the container input.
     for seed in range(5):
         case = _case(100)
         mutated = AdaptiveTesting().mutate(case, seed=seed)
-        assert len(mutated.args[0]) == mutated.size
+        assert len(mutated.args[0]) == mutated.size == case.size
 
 
 def test_adaptive_mutate_scalar_keeps_size():
     case = TestCase("t", (42,), {}, "scalar", 42, 0)
     mutated = AdaptiveTesting().mutate(case, seed=1)
-    assert mutated.size >= 1
-    assert mutated.args[0] == 42  # scalar untouched
+    assert mutated.size == 42
+    assert mutated.args[0] == 42
 
 
-def test_adaptive_select_picks_slowest():
-    # Worst-case hunting must rank by runtime, not size.
+def test_adaptive_select_compares_same_size_only():
     samples = [
-        (TestCase("fast", ([0] * 10,), {}, "r", 10, 0), _bm(10, 0.1)),
-        (TestCase("slow", ([0] * 5,), {}, "r", 5, 0), _bm(5, 5.0)),
-        (TestCase("mid", ([0] * 100,), {}, "r", 100, 0), _bm(100, 0.5)),
+        (TestCase("tiny-slow", ([0] * 5,), {}, "r", 5, 0), _bm(5, 5.0)),
+        (TestCase("large-fast", ([0] * 100,), {}, "r", 100, 0), _bm(100, 0.2)),
+        (TestCase("large-slow", ([1] * 100,), {}, "r", 100, 0), _bm(100, 0.9)),
     ]
     selected = AdaptiveTesting().select(samples, 2)
-    assert [c.id for c in selected] == ["slow", "mid"]
+    assert [c.id for c in selected] == ["large-slow", "large-fast"]
+    assert all(c.size == 100 for c in selected)
 
 
 def test_adaptive_select_respects_count():
     samples = [
-        (TestCase(str(s), ([0] * s,), {}, "r", s, 0), _bm(s, 0.1))
-        for s in (100, 500, 1000, 5000, 10000)
+        (TestCase(f"n{i}", ([i] * 50,), {}, "r", 50, i), _bm(50, 0.1 * (i + 1)))
+        for i in range(5)
     ]
     selected = AdaptiveTesting().select(samples, 3)
     assert len(selected) == 3
+    assert [c.size for c in selected] == [50, 50, 50]
 
 
 def test_adaptive_select_empty():
     assert AdaptiveTesting().select([], 3) == []
+    assert AdaptiveTesting().select([(_case(10), _bm(10, 0.1))], 0) == []
+
+
+def test_adaptive_mutate_kwargs_and_short_lists():
+    case = TestCase("kw", (), {"xs": [4, 3, 2, 1]}, "r", 4, 0)
+    mutated = AdaptiveTesting().mutate(case, 11)
+    assert mutated.size == 4
+    assert len(mutated.kwargs["xs"]) == 4
+    short = AdaptiveTesting().mutate(_case(1), 2)
+    assert short.size == 1
+    assert short.args[0] == [0]
+
+
+def test_adaptive_iteration_keeps_slower_mutant(monkeypatch):
+    from codearena.arena import _adaptive_iteration
+    from codearena.common.models import RunConfig
+    from codearena.core.solution import Solution
+    from codearena.core.task import Task
+
+    original = _case(8)
+    original.id = "orig"
+    start = _bm(8, 0.01)
+
+    def fake_run(self, sol, case, config):
+        slower = ":mut:" in case.id
+        return BenchmarkResult(
+            sol.id, case.size, case.category, 0.08 if slower else 0.01, 32, 1
+        )
+
+    monkeypatch.setattr("codearena.arena.Benchmark.run", fake_run)
+    spec = Task("sorting", linear)
+    sol = Solution("linear", "sorting", linear)
+    worst = _adaptive_iteration(
+        sol, spec, [(original, start)], RunConfig(timeout=1, repeats=1, sizes=(8,)), seed=3
+    )
+    assert worst is not None
+    assert worst.size == 8
+    assert ":mut:" in worst.id
+
+
+def test_adaptive_iteration_keeps_original_if_mutant_not_slower(monkeypatch):
+    from codearena.arena import _adaptive_iteration
+    from codearena.common.enums import Status
+    from codearena.common.models import RunConfig
+    from codearena.core.solution import Solution
+    from codearena.core.task import Task
+
+    original = _case(8)
+    original.id = "orig"
+    calls = {"n": 0}
+
+    def fake_run(self, sol, case, config):
+        calls["n"] += 1
+        if ":mut:" in case.id:
+            return BenchmarkResult(sol.id, case.size, "adaptive", 0.001, 32, 1, status=Status.SUCCESS)
+        return BenchmarkResult(sol.id, case.size, case.category, 0.05, 32, 1)
+
+    monkeypatch.setattr("codearena.arena.Benchmark.run", fake_run)
+    spec = Task("sorting", linear)
+    sol = Solution("linear", "sorting", linear)
+    worst = _adaptive_iteration(
+        sol, spec, [(original, _bm(8, 0.05))], RunConfig(timeout=1, repeats=1, sizes=(8,)), seed=4
+    )
+    assert worst is original
+    assert calls["n"] >= 1
+
+
+def test_adaptive_iteration_ignores_failed_mutant(monkeypatch):
+    from codearena.arena import _adaptive_iteration
+    from codearena.common.enums import Status
+    from codearena.common.models import RunConfig
+    from codearena.core.solution import Solution
+    from codearena.core.task import Task
+
+    original = _case(8)
+    original.id = "orig"
+
+    def fake_run(self, sol, case, config):
+        if ":mut:" in case.id:
+            return BenchmarkResult(
+                sol.id, case.size, "adaptive", float("inf"), 0, 1,
+                status=Status.TIME_LIMIT_EXCEEDED, error="timeout",
+            )
+        return BenchmarkResult(sol.id, case.size, case.category, 0.02, 32, 1)
+
+    monkeypatch.setattr("codearena.arena.Benchmark.run", fake_run)
+    spec = Task("sorting", linear)
+    sol = Solution("linear", "sorting", linear)
+    worst = _adaptive_iteration(
+        sol, spec, [(original, _bm(8, 0.02))], RunConfig(timeout=1, repeats=1, sizes=(8,)), seed=5
+    )
+    assert worst is original
