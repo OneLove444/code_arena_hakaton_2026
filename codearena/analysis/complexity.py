@@ -1,6 +1,36 @@
+"""Empirical asymptotic-complexity estimation for a solution."""
+
+from __future__ import annotations
+
 from ..common.models import BenchmarkResult, ComplexityEstimate
+from ..complexity import estimate_complexity
+from ..registry import ProfilePoint
 
 
 class ComplexityAnalyzer:
+    """Estimate asymptotic complexity from (size, median_time) samples.
+
+    Delegates the curve fitting to :func:`codearena.complexity.estimate_complexity`,
+    which compares measured runtimes against candidate models (O(1), O(log n),
+    O(n), O(n log n), O(n²), O(n³), O(2^n)) and picks the best fit by relative
+    error. This is an approximate guess, not a mathematical proof.
+    """
+
     def estimate(self, samples: list[BenchmarkResult]) -> ComplexityEstimate:
-        raise NotImplementedError
+        if not samples:
+            return ComplexityEstimate("", "", "unknown", float("inf"))
+
+        points = [
+            ProfilePoint(size=b.size, time_ms=b.median_time * 1000.0, memory_kb=0.0)
+            for b in samples
+        ]
+        model, _scores = estimate_complexity(points)
+
+        solution_id = samples[0].solution_id
+        category = samples[0].category
+        return ComplexityEstimate(
+            solution_id=solution_id,
+            category=category,
+            model=model or "unknown",
+            error=min(_scores.values()) if _scores else float("inf"),
+        )
