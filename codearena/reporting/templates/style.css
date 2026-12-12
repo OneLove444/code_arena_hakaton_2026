@@ -89,3 +89,11 @@ nav .button{font-size:12px}
 .manual textarea{font:14px/1.6 monospace;resize:vertical;min-width:0}
 .manual select{width:100%}
 details p{margin:12px 0}
+
+.filters{display:flex;flex-wrap:wrap;gap:14px}
+.filters label,.checks label{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:12px 0}
+.comparison{margin-top:16px}
+.pareto{padding:12px 16px;border-radius:10px;background:#edf8f4;color:#135946}
+.increase{color:#af302f}
+.decrease{color:#057157}
+.experiment input[type=checkbox]:not([type=range]){display:inline;width:auto;accent-color:#057157}

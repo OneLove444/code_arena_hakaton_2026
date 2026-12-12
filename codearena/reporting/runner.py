@@ -55,6 +55,7 @@ def settings(form):
         repeats=repeats,
         seed=seed,
         cases_per_size=cases,
+        adaptive=form.get("adaptive") == "on",
         weights={"time": speed, "memory": 1 - speed},
         **execution_options(form),
     )

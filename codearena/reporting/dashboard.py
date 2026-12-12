@@ -1,5 +1,6 @@
 from ..common.models import Experiment
 from ..dashboard import render_html, serve
+from ..ranking import TimeMetric
 from .adapter import as_run, schema
 
 
@@ -18,4 +19,16 @@ class JsonReporter:
 
 class Explainer:
     def explain(self, experiment: Experiment) -> list[str]:
-        return [f"{s.name}: {s.error}" for s in as_run(experiment).solutions if s.error]
+        return explain_run(as_run(experiment))
+
+
+def explain_run(run):
+    ranked = [s for s in run.solutions if s.eligible]
+    if not ranked:
+        return ["Нет решений, прошедших все проверки и замеры."]
+    fastest = min(ranked, key=TimeMetric().compute)
+    leanest = min(ranked, key=lambda s: s.peak_memory_kb)
+    return [
+        f"Минимальное время на самом большом входе у {fastest.name} ({TimeMetric().compute(fastest):.4g} мс).",
+        f"Меньше всего памяти потребовалось {leanest.name} ({leanest.peak_memory_kb:.4g} КиБ).",
+    ]

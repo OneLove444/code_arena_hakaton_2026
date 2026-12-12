@@ -10,7 +10,7 @@
 {% if upload_token %}
 <details class="manual" {% if manual %}open{% endif %}><summary>Быстрая проверка · один вызов функции</summary>
 <p>Задайте собственный пример. Для автотестов и сравнения с эталоном откройте <a href="/new">новый эксперимент</a>.</p>
-<form action="/execute{% if run_id %}?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}{% endif %}" method="post" enctype="multipart/form-data">
+<form action="/execute{% if run_id %}?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}{% if category %}&amp;category={{ category|urlencode }}{% endif %}{% if baseline %}&amp;baseline={{ baseline }}{% endif %}{% endif %}" method="post" enctype="multipart/form-data">
 <input type="hidden" name="token" value="{{ upload_token }}">
 <label>Имя функции <input name="entrypoint" value="{{ fields.get('entrypoint','solve') }}" required></label>
 <label>Лимит, с<input type="number" min="0.1" max="30" step="0.1" name="timeout" value="{{ fields.get('timeout','3') }}" required></label>
@@ -48,16 +48,30 @@
 <div id="results"><div class="row"><div><h1>{{ run.task }}</h1>
 <span>{{ run.timestamp[:19]|replace('T',' ') }} · Seed {{ run.seed }} · Повторов {{ run.repeats }} · Лимит {{ run.timeout }} с</span></div>
 {% if online %}<div class="actions">
-{% for fmt in ['html','json'] %}<a class="button" href="/?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}&amp;download={{ fmt }}">↓ {{ fmt|upper }}</a>{% endfor %}
+{% for fmt in ['html','json'] %}<a class="button" href="/?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}{% if category %}&amp;category={{ category|urlencode }}{% endif %}{% if baseline %}&amp;baseline={{ baseline }}{% endif %}&amp;download={{ fmt }}">↓ {{ fmt|upper }}</a>{% endfor %}
 </div>{% endif %}</div>
 <div class="summary">
 <div>Лидер рейтинга<b>{{ ranked[0].name if ranked else 'Нет данных' }}</b></div>
 <div>В рейтинге<b>{{ ranked|length }} из {{ run.solutions|length }}</b></div>
 <div>Размеры входа<b>{{ run.sizes|join(' · ') }}</b></div>
 </div>
-<section><div class="row"><h2>Рейтинг решений</h2>
+<section>
 {% if online %}
-<form class="weights"><input type="hidden" name="run" value="{{ run_id }}">
+<div class="filters">
+{% if categories|length > 1 %}<label>Категория замеров
+<select name="category" form="weights" onchange="this.form.requestSubmit()"><option value="">Все категории</option>
+{% for name in categories %}<option value="{{ name }}" {% if name==category %}selected{% endif %}>{{ name }}</option>{% endfor %}
+</select></label>{% endif %}
+{% set other=history|selectattr('task_name','equalto',run.task)|rejectattr('id','equalto',run_id)|list %}
+{% if other %}<label>Сравнить с
+<select name="baseline" form="weights" onchange="this.form.requestSubmit()"><option value="">Без сравнения</option>
+{% for h in other %}<option value="{{ h.id }}" {% if h.id|string==baseline %}selected{% endif %}>№{{ h.id }} · {{ h.timestamp[:19]|replace('T',' ') }}</option>{% endfor %}
+</select></label>{% endif %}
+</div>
+{% endif %}
+<div class="row"><h2>Рейтинг решений</h2>
+{% if online %}
+<form class="weights" id="weights"><input type="hidden" name="run" value="{{ run_id }}">
 {% set w = (run.weights.get('time',0)*100)|round|int %}
 <label>Время <output id="wt">{{ w }}%</output>
 <input type="range" min="0" max="100" name="speed" value="{{ w }}" oninput="wt.value=this.value+'%';wm.value=(100-this.value)+'%'"></label>
@@ -69,12 +83,44 @@
 <tbody>{% for s in run.solutions %}
 <tr><td>{{ s.rank or '·' }}</td><td><strong>{{ s.name }}</strong></td><td>{{ s.tests_label }}</td>
 <td>{{ number(time(s)) }}</td><td>{{ number(s.peak_memory_kb) }}</td><td>{{ number(s.score) }}</td><td>{{ s.complexity or 'н/д' }}</td>
-<td>{% if s.eligible %}<em>Пройдено</em>{% else %}<em class="bad">{{ s.status.value if s.status else 'Таймаут' if s.timeout else 'Ошибка' if s.crashed else 'Вне рейтинга' }}</em>{% endif %}</td></tr>
+<td>{% if s.eligible %}<em>Пройдено</em>{% else %}<em class="bad">{{ s.status.value if s.status and s.status.value!='SUCCESS' else 'Таймаут' if s.timeout else 'Ошибка' if s.crashed else 'Вне рейтинга' }}</em>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
+{% if categories %}<p>Замеры · {{ category or categories|join(', ') }}</p>{% endif %}
+{% for text in insights %}<p>{{ text }}</p>{% endfor %}
+{% if pareto %}<p class="pareto"><strong>Оптимальны по Парето · {{ pareto|join(', ') }}</strong><br>Нет другого решения, которое лучше по одному показателю и не хуже по второму.</p>{% endif %}
 <details><summary>Как считается рейтинг</summary>
-<p>Участвуют решения, прошедшие тесты. Время берём по медиане повторов на самом большом входе. Память измеряем отдельно по пику выделений Python среди всех размеров.</p>
+<p>Участвуют решения, прошедшие тесты. При объединении категорий используем медиану их времён и пик памяти для каждого размера. Время берём по медиане повторов на самом большом входе. Память измеряем отдельно по пику выделений Python среди всех размеров.</p>
 <p>Каждую метрику приводим к шкале от 0 до 1. Лучшее значение получает 0, худшее получает 1. При одинаковых замерах все получают 0. Балл равен сумме значений с учётом весов. Чем он меньше, тем выше место.</p>
 <p>При весе времени 100% учитывается только скорость. Смена весов не запускает тесты повторно.</p></details></section>
+{% if stats %}
+<details class="checks"><summary>Проверки по категориям · {{ stats|length }}</summary>
+{% if online and stats|length>1 %}<label>Тип входа
+<select onchange="this.closest('details').querySelectorAll('tbody').forEach((body,i)=>body.hidden=i!==this.selectedIndex)">
+{% for name in stats %}<option>{{ name }}</option>{% endfor %}
+</select></label>{% endif %}
+<div class="scroll"><table><thead><tr><th>Категория</th><th>Решение</th><th>Пройдено</th></tr></thead>
+{% for category_name,rows in stats.items() %}
+<tbody {% if online and not loop.first %}hidden{% endif %}>
+{% for name,counts in rows.items() %}<tr><td>{{ category_name }}</td><td>{{ name }}</td><td>{{ counts }}</td></tr>{% endfor %}
+</tbody>{% endfor %}</table></div></details>
+{% endif %}
+{% if worst and not category %}
+<details><summary>Самые медленные входы среди измеренных</summary>
+{% for name,case in worst.items() %}
+<h3>{{ name }} · {{ case.category }} · n = {{ case.size }} · seed {{ case.seed }}</h3>
+<pre>{{ case.args|string|truncate(800) }}{% if case.kwargs %} {{ case.kwargs|string|truncate(400) }}{% endif %}</pre>
+{% endfor %}<small>Полные данные доступны в JSON.</small></details>
+{% endif %}
+{% if baseline %}
+<section class="comparison"><h2>Сравнение с запуском №{{ baseline }}</h2>
+{% if notice %}<p>{{ notice }}</p>{% else %}
+<p>Изменения относительно выбранного запуска. Плюс означает рост затрат.</p>
+<div class="scroll"><table><thead><tr><th>Решение</th><th>Тесты раньше</th><th>Тесты сейчас</th><th>Время</th><th>Память</th></tr></thead>
+<tbody>{% for row in comparison %}
+<tr><td>{{ row.name }}</td><td>{{ row.before.tests_label if row.before else 'нет' }}</td><td>{{ row.after.tests_label if row.after else 'нет' }}</td>
+{% for metric in ['time','memory'] %}<td class="{{ 'increase' if row.get(metric,'').startswith('+') else 'decrease' if row.get(metric,'').startswith('-') else '' }}">{{ row.get(metric,'н/д') }}</td>{% endfor %}</tr>
+{% endfor %}</tbody></table></div>{% endif %}</section>
+{% endif %}
 {% if run.solutions|selectattr('profile')|list %}
 <div class="legend">{% for s in run.solutions %}{% if s.profile %}<strong style="--color:{{ colors[loop.index0 % colors|length] }}">{{ s.name }}</strong>{% endif %}{% endfor %}</div>
 <div class="charts">

@@ -11,7 +11,7 @@ from typing import Any, Protocol, TypedDict
 from pydantic import TypeAdapter
 
 from .common.enums import Status
-from .ranking import apply_ranking
+from .ranking import apply_ranking, check_measurements
 from .registry import (
     CounterExample,
     ProfilePoint,
@@ -160,6 +160,8 @@ def run_result_from_dict(data: dict[str, Any]) -> RunResult:
         timestamp=data.get("timestamp") or "",
         extra=data.get("extra") or {},
     )
+    for row in result.solutions:
+        check_measurements(row)
     return result
 
 
@@ -199,11 +201,11 @@ def export_json(result: RunResult) -> str:
 
 
 def import_json(raw: bytes) -> RunResult:
-    from .reporting.adapter import as_run, schema
+    from .reporting.adapter import as_run, read_experiment
 
     data = json.loads(raw)
     if "config" in data and "id" in data:
-        experiment = schema.validate_json(raw, strict=True)
+        experiment = read_experiment(data)
         data = json.loads(export_json(as_run(experiment)))
     for solution in data["solutions"]:
         for point in solution.get("profile", []):
@@ -216,7 +218,16 @@ def import_json(raw: bytes) -> RunResult:
                 scores[key] = math.inf
     result = run_schema.validate_json(json.dumps(data), strict=True)
     if "experiment" in result.extra:
-        schema.validate_python(result.extra["experiment"])
+        experiment = read_experiment(result.extra["experiment"])
+        if experiment.task != result.task:
+            raise ValueError("Inconsistent experiment task")
+        verified = {s.name: s for s in as_run(experiment).solutions}
+        for row in result.solutions:
+            original = verified.get(row.name)
+            if original and not original.eligible:
+                row.eligible = False
+                row.status = original.status
+                row.error = original.error or row.error
     if not -(2**63) <= result.seed < 2**63:
         raise ValueError("Invalid seed")
     names = {s.name.strip() for s in result.solutions}
@@ -229,9 +240,7 @@ def import_json(raw: bytes) -> RunResult:
     for s in result.solutions:
         if not 0 <= s.passed <= s.total:
             raise ValueError("Invalid test counts")
-        s.eligible = (
-            s.eligible and s.status in (None, Status.SUCCESS) and s.passed == s.total > 0 and not (s.timeout or s.crashed or s.error)
-        )
+        check_measurements(s)
         for p in s.profile:
             if p.size < 0 or not (p.time_ms >= 0 and p.memory_kb >= 0):
                 raise ValueError("Invalid measurement")
