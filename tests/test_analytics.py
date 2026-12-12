@@ -1,0 +1,88 @@
+import json
+from io import BytesIO
+
+import pytest
+
+from codearena.ranking import apply_ranking
+from codearena.registry import ProfilePoint, RunResult, SolutionResult
+from codearena.reporting.web import create_app
+from codearena.storage import Storage, export_json, import_json
+
+
+def sample():
+    solutions = [
+        SolutionResult(
+            name,
+            2,
+            2,
+            eligible=True,
+            profile=[ProfilePoint(100, time, memory), ProfilePoint(10, small, 1)],
+        )
+        for name, time, memory, small in [
+            ("fast", 1, 50, 0.5),
+            ("tiny", 3, 2, 0.2),
+            ("missing", float("inf"), 5, 0.1),
+        ]
+    ]
+    return apply_ranking(RunResult("<script>", [100, 10], 42, 2, 3, solutions, {}), "speed")
+
+
+def test_export_import():
+    raw = export_json(sample())
+    assert "Infinity" not in raw
+    restored = import_json(raw.encode())
+    assert [s.name for s in restored.solutions] == ["fast", "tiny", "missing"]
+    assert restored.solutions[-1].profile[0].time_ms == float("inf")
+
+
+def test_roundtrip(tmp_path):
+    path = tmp_path / "db"
+    app = create_app(path)
+    client = app.test_client()
+    assert "Первый эксперимент" in client.get("/").text
+    response = client.post(
+        "/import", data={"report": (BytesIO(export_json(sample()).encode()), "sample.json")}
+    )
+    assert response.status_code == 303
+    link = response.location + "&speed=0"
+    report = client.get(link + "&download=html").text
+    assert "&lt;script&gt;" in report and "<script>" not in report
+    assert report.count("data:image/png;base64,") == 2
+    data = client.get(link + "&download=json").json
+    assert data["solutions"][0]["name"] == "tiny"
+    assert Storage(path).load(1).solutions[0].name == "fast"
+    assert client.get("/?run=1&speed=-1").status_code == 400
+
+
+@pytest.mark.parametrize("data", [{}, None, {"task": "a", "solutions": [{"name": "b"}]}])
+def test_bad_files(tmp_path, data):
+    path = tmp_path / "db"
+    client = create_app(path).test_client()
+    response = client.post(
+        "/import", data={"report": (BytesIO(json.dumps(data).encode()), "bad.json")}
+    )
+    assert response.status_code == 400
+    assert not Storage(path).list_runs()
+
+
+def test_experiment_contract(tmp_path):
+    from codearena.demo import mock_experiment
+    from codearena.reporting.dashboard import Dashboard, JsonReporter
+    from codearena.reporting.pareto import ParetoAnalyzer
+    from codearena.reporting.storage import SQLiteStorage
+
+    experiment = mock_experiment()
+    store = SQLiteStorage(tmp_path / "db")
+    store.save(experiment)
+    assert store.history("sorting") == [experiment]
+    assert store.load(experiment.id) == experiment
+    assert "Broken Sort" in Dashboard().render(experiment)
+    result = import_json(JsonReporter().render(experiment).encode())
+    point = next(s for s in result.solutions if s.name == "Merge Sort").profile[0]
+    assert point.time_ms == 4
+    assert point.memory_kb == 128
+    assert ParetoAnalyzer().front(experiment, 1000, "random") == {
+        "Merge Sort",
+        "Quick Sort",
+        "Bubble Sort",
+    }
