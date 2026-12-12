@@ -174,23 +174,6 @@ def test_local_upload_only(tmp_path):
     assert client.get("/new", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
 
 
-def test_manual_check_keeps_selected_report():
-    store = MemoryStorage()
-    first = sample()
-    first.task = "first"
-    store.save(first)
-    store.save(sample())
-    client = create_app(storage=store, trusted_uploads=True).test_client()
-    page = client.get("/?run=1&speed=25").text
-    assert 'action="/execute?run=1&amp;speed=25"' in page
-    token = re.search('name="token" value="([^"]+)"', page)[1]
-    result = client.post("/execute?run=1&speed=25", data={"token": token})
-    assert result.status_code == 400
-    assert "<h1>first</h1>" in result.text
-    assert 'name="speed" value="25"' in result.text
-    assert len(store.runs) == 2
-
-
 def test_inline_solution_limit(tmp_path):
     client = create_app(tmp_path / "db", trusted_uploads=True).test_client()
     token = re.search('name="token" value="([^"]+)"', client.get("/new").text)[1]

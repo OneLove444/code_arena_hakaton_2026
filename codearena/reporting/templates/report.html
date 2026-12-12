@@ -7,28 +7,6 @@
 {% include "header.html" %}
 <main>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-{% if upload_token %}
-<details class="manual" {% if manual %}open{% endif %}><summary>Быстрая проверка · один вызов функции</summary>
-<p>Задайте собственный пример. Для автотестов и сравнения с эталоном откройте <a href="/new">новый эксперимент</a>.</p>
-<form action="/execute{% if run_id %}?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}{% if category %}&amp;category={{ category|urlencode }}{% endif %}{% if baseline %}&amp;baseline={{ baseline }}{% endif %}{% endif %}" method="post" enctype="multipart/form-data">
-<input type="hidden" name="token" value="{{ upload_token }}">
-<label>Имя функции <input name="entrypoint" value="{{ fields.get('entrypoint','solve') }}" required></label>
-<label>Лимит, с<input type="number" min="0.1" max="30" step="0.1" name="timeout" value="{{ fields.get('timeout','3') }}" required></label>
-<label class="wide">Код функции · Python<textarea placeholder="def solve(data):&#10;    return sorted(data)" name="code" rows="5" spellcheck="false">{{ fields.get('code','') }}</textarea></label>
-<label class="wide">Или выберите файл вместо кода<input name="solution" type="file" accept=".py"></label>
-<label>Аргументы по порядку (JSON)<input name="args" value="{{ fields.get('args','[[3, 1, 2]]') }}" required></label>
-<label id="named">Параметры по имени (JSON)<input name="kwargs" value="{{ fields.get('kwargs','{}') }}" required></label>
-<label><input type="checkbox" name="allow_mutation" {% if fields.get('allow_mutation') %}checked{% endif %}> Разрешить изменение аргументов</label>
-<label>Лимит памяти на Linux, МиБ (необязательно)<input type="number" min="1" name="memory_mib" value="{{ fields.get('memory_mib','') }}"></label>
-<button>Проверить функцию</button>
-<small class="wide">[[3, 1, 2]] передаёт один список. [3, 1, 2] передаёт три числа. <span id="kw-example">Для reverse=True укажите {"reverse": true}, иначе оставьте {}.</span></small>
-<small class="wide">Лимит включает запуск процесса и загрузку кода. По истечении времени процесс остановится. Запускайте только знакомый код, он получает ваши права на компьютере.</small>
-</form>
-{% if execution %}<h3>{{ execution.solution_id }} · {{ execution.status.value }}</h3>
-{% if execution.error %}<pre>{{ execution.error }}</pre>{% else %}<pre>{{ execution.output|tojson }}</pre>{% endif %}
-{% if execution.stdout %}<h4>Вывод программы</h4><pre>{{ execution.stdout }}</pre>{% endif %}
-{% endif %}</details>
-{% endif %}
 {% if online and (history or initial) %}
 <form class="history">
 <label for="run">История запусков</label>
@@ -40,7 +18,7 @@
 {% endif %}
 {% if not run %}
 <section class="empty"><i>&lt;/&gt;</i><h1>Первый эксперимент</h1>
-{% if upload_token %}<p>Добавьте эталон и решения на Python или загрузите готовый отчёт JSON.</p>
+{% if can_run %}<p>Добавьте эталон и решения на Python или загрузите готовый отчёт JSON.</p>
 <a class="button primary" href="/new">Новый эксперимент</a>
 {% else %}<p>Загрузите отчёт JSON или выполните локальный пример.</p><code>python examples/sorting_contest.py</code>{% endif %}
 </section>
@@ -153,8 +131,6 @@ document.addEventListener('submit', async event => {
     if (!response.ok) throw new Error();
     const page = new DOMParser().parseFromString(await response.text(),'text/html');
     document.querySelector('#results').replaceWith(page.querySelector('#results'));
-    const quickForm = document.querySelector('.manual form');
-    if (quickForm) quickForm.action = '/execute' + url.search;
     history.replaceState(null,'',url);
   } catch {
     form.querySelector('button').disabled = false;
