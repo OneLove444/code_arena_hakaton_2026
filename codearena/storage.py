@@ -1,0 +1,167 @@
+"""SQLite history of competition runs."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .ranking import apply_ranking
+from .registry import (
+    CounterExample,
+    ProfilePoint,
+    RunResult,
+    SolutionResult,
+    to_jsonable,
+)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_name TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    seed INTEGER,
+    config_json TEXT NOT NULL,
+    results_json TEXT NOT NULL
+);
+"""
+
+
+class Storage:
+    def __init__(self, path: str | Path = ".arena/history.db") -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def save(self, result: RunResult) -> int:
+        payload = to_jsonable(result)
+        config = {
+            "sizes": result.sizes,
+            "seed": result.seed,
+            "timeout": result.timeout,
+            "repeats": result.repeats,
+            "weights": result.weights,
+        }
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO runs (task_name, timestamp, seed, config_json, results_json) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    result.task,
+                    result.timestamp,
+                    result.seed,
+                    json.dumps(config, ensure_ascii=False),
+                    json.dumps(payload, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def list_runs(self, task: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        sql = "SELECT id, task_name, timestamp, seed FROM runs"
+        params: tuple = ()
+        if task:
+            sql += " WHERE task_name = ?"
+            params = (task,)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params = params + (limit,)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def load(self, run_id: int) -> RunResult:
+        with self._connect() as conn:
+            row = conn.execute("SELECT results_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"run {run_id} not found")
+        return run_result_from_dict(json.loads(row["results_json"]))
+
+    def compare(self, left_id: int, right_id: int) -> dict[str, Any]:
+        left = self.load(left_id)
+        right = self.load(right_id)
+        return diff_runs(left, right)
+
+
+def run_result_from_dict(data: dict[str, Any]) -> RunResult:
+    solutions = []
+    for item in data.get("solutions", []):
+        cx = item.get("counterexample")
+        counter = None
+        if cx:
+            counter = CounterExample(
+                args=tuple(cx.get("args") or ()),
+                kwargs=cx.get("kwargs") or {},
+                expected=cx.get("expected"),
+                actual=cx.get("actual"),
+                error=cx.get("error"),
+                original_size=cx.get("original_size") or 0,
+                minimized=bool(cx.get("minimized")),
+            )
+        profile = [
+            ProfilePoint(size=p["size"], time_ms=p["time_ms"], memory_kb=p["memory_kb"])
+            for p in item.get("profile", [])
+        ]
+        solutions.append(
+            SolutionResult(
+                name=item["name"],
+                passed=item.get("passed", 0),
+                total=item.get("total", 0),
+                timeout=item.get("timeout", False),
+                crashed=item.get("crashed", False),
+                error=item.get("error"),
+                counterexample=counter,
+                profile=profile,
+                complexity=item.get("complexity"),
+                complexity_scores=item.get("complexity_scores") or {},
+                rank=item.get("rank"),
+                score=item.get("score"),
+                eligible=item.get("eligible", False),
+                hotspots=item.get("hotspots"),
+            )
+        )
+    result = RunResult(
+        task=data["task"],
+        sizes=list(data.get("sizes") or []),
+        seed=int(data.get("seed") or 0),
+        timeout=float(data.get("timeout") or 0),
+        repeats=int(data.get("repeats") or 1),
+        solutions=solutions,
+        weights=data.get("weights") or {},
+        timestamp=data.get("timestamp") or "",
+        extra=data.get("extra") or {},
+    )
+    return apply_ranking(result, result.weights)
+
+
+def diff_runs(left: RunResult, right: RunResult) -> dict[str, Any]:
+    left_map = {s.name: s for s in left.solutions}
+    right_map = {s.name: s for s in right.solutions}
+    names = sorted(set(left_map) | set(right_map))
+    rows = []
+    for name in names:
+        a, b = left_map.get(name), right_map.get(name)
+        rows.append(
+            {
+                "name": name,
+                "left_rank": None if a is None else a.rank,
+                "right_rank": None if b is None else b.rank,
+                "left_time_ms": None if a is None else a.median_time_ms,
+                "right_time_ms": None if b is None else b.median_time_ms,
+                "left_memory_kb": None if a is None else a.peak_memory_kb,
+                "right_memory_kb": None if b is None else b.peak_memory_kb,
+                "left_tests": None if a is None else a.tests_label,
+                "right_tests": None if b is None else b.tests_label,
+            }
+        )
+    return {
+        "left": {"task": left.task, "timestamp": left.timestamp},
+        "right": {"task": right.task, "timestamp": right.timestamp},
+        "rows": rows,
+    }
