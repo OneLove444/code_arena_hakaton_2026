@@ -104,3 +104,16 @@ def test_backend_reuses_shared_worker_and_recovers_after_timeout():
         assert session.run(("hang",), timeout=0.1).timed_out
         recovered = session.run(("pid",))
         assert recovered.ok and recovered.value != first.value
+
+
+def _in_place(data):
+    data.sort()
+    return data
+
+
+def test_adapter_mutation_policy():
+    from codearena.common.enums import Status
+    denied = execute(_in_place, ([3, 1],))
+    allowed = execute(_in_place, ([3, 1],), allow_mutation=True)
+    assert denied.execution_status == Status.INPUT_MUTATION and not denied.ok
+    assert allowed.execution_status == Status.SUCCESS and allowed.ok

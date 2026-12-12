@@ -68,7 +68,7 @@ class ProcessSession:
         self.pipe.send((case, config, measure_memory))
         return self.pipe.recv()
 
-    def execute(self, case, config, *, allow_mutation=False, measure_memory=False):
+    def execute(self, case, config, *, allow_mutation=None, measure_memory=False):
         if not math.isfinite(config.timeout) or config.timeout <= 0:
             raise ValueError("timeout must be positive and finite")
         try:
@@ -98,6 +98,8 @@ class ProcessSession:
                 Status.RUNTIME_ERROR,
                 error=f"Worker error (exit {code}): {exc!r}",
             )
+        if allow_mutation is None:
+            allow_mutation = config.allow_mutation
         if result.status == Status.SUCCESS and result.mutated and not allow_mutation:
             result.status = Status.INPUT_MUTATION
         return result
@@ -118,7 +120,7 @@ class ProcessExecutor:
         return ProcessSession(solution)
 
     def execute(
-        self, solution: Solution, case: TestCase, config: RunConfig, *, allow_mutation: bool = False
+        self, solution: Solution, case: TestCase, config: RunConfig, *, allow_mutation: bool | None = None
     ) -> ExecutionResult:
         with self.session(solution) as session:
             return session.execute(case, config, allow_mutation=allow_mutation)
@@ -129,7 +131,7 @@ class ProcessExecutor:
         cases: list[TestCase],
         config: RunConfig,
         *,
-        allow_mutation: bool = False,
+        allow_mutation: bool | None = None,
     ) -> list[ExecutionResult]:
         """Run all solution/case pairs; results follow solution then case order."""
 

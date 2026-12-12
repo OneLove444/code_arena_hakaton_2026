@@ -190,3 +190,61 @@ def test_run_builds_experiment_with_case_metadata(tmp_path):
         assert isinstance(case.seed, int)
     assert "experiment" in result.extra
     assert result.extra["experiment"]["task"] == "sorting"
+
+
+def _alternates(data):
+    _alternates.calls = getattr(_alternates, "calls", 0) + 1
+    return sorted(data) if _alternates.calls % 2 else []
+
+
+def _fails_in_memory_profile(data):
+    import tracemalloc
+    if tracemalloc.is_tracing():
+        raise ValueError("memory-phase failure")
+    return sorted(data)
+
+
+def _allocates(data):
+    allocation = bytearray(512 * 1024**2)
+    return sorted(data) if allocation else []
+
+
+def _contest(tmp_path, func, **options):
+    arena = Arena(storage_path=tmp_path / "arena.db")
+    arena.register_task(_ref, name="sort", generator=_reversed_gen)
+    arena.register_solution(func, "sort")
+    run = arena.run(sizes=[4], repeats=2, cases_per_size=1, timeout=5, verbose=False, **options)
+    return arena, run
+
+
+def test_stability_and_profiling_errors_reach_every_report(tmp_path):
+    from codearena.common.enums import Status
+    from codearena.dashboard import render_console
+    from codearena.reporting.adapter import as_run
+    from codearena.storage import export_json, import_json
+
+    for func, status in [(_alternates, Status.NON_DETERMINISTIC),
+                         (_fails_in_memory_profile, Status.RUNTIME_ERROR)]:
+        arena, run = _contest(tmp_path, func)
+        assert not run.solutions[0].eligible and run.solutions[0].rank is None
+        assert run.solutions[0].status == status
+        assert arena.last_experiment.checks[-1].status == status
+        assert as_run(arena.last_experiment).solutions[0].status == status
+        assert arena.storage.load(run.extra["run_id"]).solutions[0].status == status
+        assert import_json(export_json(run).encode()).solutions[0].status == status
+        assert status.value in render_console(run) and status.value in render_html(run)
+
+
+def test_contest_memory_limit(tmp_path):
+    import sys
+    import pytest
+    from codearena.common.enums import Status
+
+    if sys.platform != "linux":
+        with pytest.raises(ValueError, match="Linux"):
+            _contest(tmp_path, _allocates, memory_limit=256 * 1024**2)
+        return
+    arena, run = _contest(tmp_path, _allocates, memory_limit=256 * 1024**2)
+    assert run.solutions[0].status == Status.MEMORY_LIMIT_EXCEEDED
+    assert run.solutions[0].rank is None
+    assert arena.last_experiment.checks[0].execution.status == Status.MEMORY_LIMIT_EXCEEDED

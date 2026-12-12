@@ -87,3 +87,37 @@ def test_inline_call(client):
     response = client.post("/execute", data=data)
     assert "SUCCESS" in response.text and "<pre>42</pre>" in response.text
     assert client.post("/execute", data={**data, "timeout": "nan"}).status_code == 400
+
+
+def test_quick_check_honors_task_mutation_option(client):
+    response = upload(client, "def solve(x): x.sort(); return x", allow_mutation="on")
+    assert b"SUCCESS" in response.data
+
+
+@pytest.mark.parametrize("allowed,status", [(False, "INPUT_MUTATION"), (True, "SUCCESS")])
+def test_web_contest_and_manual_agree(client, allowed, status):
+    policy = {"allow_mutation": "on"} if allowed else {}
+    code = "def solve(data: list[int]): data.sort(); return data"
+    manual = upload(client, code, **policy)
+    assert status.encode() in manual.data
+    token = re.search(rb'name="token" value="([^"]+)"', client.get("/new").data)[1].decode()
+    response = client.post(
+        "/new",
+        data=dict(
+            task="sort",
+            source="def ref(data: list[int]): return sorted(data)",
+            candidate=code,
+            sizes="8",
+            timeout="3",
+            repeats="2",
+            cases="1",
+            seed="42",
+            speed="50",
+            token=token,
+            **policy,
+        ),
+    )
+    assert response.status_code == 303, response.text
+    report = client.get(response.location + "&download=json").get_json()
+    assert report["solutions"][0]["status"] == status
+    assert report["solutions"][0]["eligible"] is allowed

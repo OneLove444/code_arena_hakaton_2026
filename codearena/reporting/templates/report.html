@@ -18,6 +18,8 @@
 <label class="wide">Или выберите файл вместо кода<input name="solution" type="file" accept=".py"></label>
 <label>Аргументы по порядку (JSON)<input name="args" value="{{ fields.get('args','[[3, 1, 2]]') }}" required></label>
 <label id="named">Параметры по имени (JSON)<input name="kwargs" value="{{ fields.get('kwargs','{}') }}" required></label>
+<label><input type="checkbox" name="allow_mutation" {% if fields.get('allow_mutation') %}checked{% endif %}> Разрешить изменение аргументов</label>
+<label>Лимит памяти на Linux, МиБ (необязательно)<input type="number" min="1" name="memory_mib" value="{{ fields.get('memory_mib','') }}"></label>
 <button>Проверить функцию</button>
 <small class="wide">[[3, 1, 2]] передаёт один список. [3, 1, 2] передаёт три числа. <span id="kw-example">Для reverse=True укажите {"reverse": true}, иначе оставьте {}.</span></small>
 <small class="wide">Лимит включает запуск процесса и загрузку кода. По истечении времени процесс остановится. Запускайте только знакомый код, он получает ваши права на компьютере.</small>
@@ -67,7 +69,7 @@
 <tbody>{% for s in run.solutions %}
 <tr><td>{{ s.rank or '·' }}</td><td><strong>{{ s.name }}</strong></td><td>{{ s.tests_label }}</td>
 <td>{{ number(time(s)) }}</td><td>{{ number(s.peak_memory_kb) }}</td><td>{{ number(s.score) }}</td><td>{{ s.complexity or 'н/д' }}</td>
-<td>{% if s.eligible %}<em>Пройдено</em>{% else %}<em class="bad">{{ 'Таймаут' if s.timeout else 'Ошибка' if s.crashed else 'Вне рейтинга' }}</em>{% endif %}</td></tr>
+<td>{% if s.eligible %}<em>Пройдено</em>{% else %}<em class="bad">{{ s.status.value if s.status else 'Таймаут' if s.timeout else 'Ошибка' if s.crashed else 'Вне рейтинга' }}</em>{% endif %}</td></tr>
 {% endfor %}</tbody></table></div>
 <details><summary>Как считается рейтинг</summary>
 <p>Участвуют решения, прошедшие тесты. Время берём по медиане повторов на самом большом входе. Память измеряем отдельно по пику выделений Python среди всех размеров.</p>

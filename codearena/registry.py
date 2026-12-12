@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, get_args, get_origin, get_type_hints
 
+from .common.enums import Status
 from .core.solution import Solution
 from .core.task import Task
 
@@ -285,6 +286,7 @@ class SolutionResult:
     score: float | None = None
     eligible: bool = False
     hotspots: str | None = None
+    status: Status | None = None
 
     @property
     def tests_label(self) -> str:
@@ -357,6 +359,7 @@ def to_jsonable(obj: Any) -> Any:
             "total": obj.total,
             "timeout": obj.timeout,
             "crashed": obj.crashed,
+            "status": obj.status,
             "error": obj.error,
             "counterexample": to_jsonable(obj.counterexample),
             "profile": [to_jsonable(p) for p in obj.profile],

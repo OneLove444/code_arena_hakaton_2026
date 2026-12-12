@@ -34,6 +34,8 @@
 {% for key,title,value,low,high,step in [('cases','Тестов на размер',3,1,100,1),('timeout','Таймаут, с',2,0.1,30,0.1),('repeats','Повторов',3,1,20,1),('seed','Seed',42,0,4294967295,1)] %}
 <label>{{ title }}<input type="number" required name="{{ key }}" value="{{ form.get(key,value) }}" min="{{ low }}" max="{{ high }}" step="{{ step }}"></label>
 {% endfor %}</div>
+<label><input type="checkbox" name="allow_mutation" {% if form.get('allow_mutation') %}checked{% endif %}> Разрешить изменение аргументов</label>
+<label>Лимит памяти на Linux, МиБ (необязательно)<input type="number" min="1" name="memory_mib" value="{{ form.get('memory_mib','') }}"></label>
 <small>CodeArena создаёт входные данные автоматически и сравнивает ответы с эталоном. Граничные тесты добавляются отдельно. Общий лимит запуска 180 секунд.</small>
 <div class="row"><label>Время <output id="wt">{{ form.get('speed',70) }}%</output>
 <input type="range" min="0" max="100" name="speed" value="{{ form.get('speed',70) }}">

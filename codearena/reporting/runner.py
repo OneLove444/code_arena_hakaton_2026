@@ -10,7 +10,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..arena import Arena
+from ..common.models import RunConfig
+from ..execution.limits import ResourceLimits
 from ..storage import export_json, import_json
+
+
+def execution_options(form):
+    raw = form.get("memory_mib", "").strip()
+    try:
+        memory = int(raw) * 1024**2 if raw else None
+    except ValueError:
+        raise ValueError("Введите целое число МиБ для лимита памяти.") from None
+    ResourceLimits.validate(RunConfig(memory_limit=memory))
+    return {"allow_mutation": form.get("allow_mutation") == "on", "memory_limit": memory}
 
 
 def settings(form):
@@ -44,6 +56,7 @@ def settings(form):
         seed=seed,
         cases_per_size=cases,
         weights={"time": speed, "memory": 1 - speed},
+        **execution_options(form),
     )
 
 
@@ -127,7 +140,7 @@ def main():
         refs = functions("arena_reference", "task")
         if len(refs) != 1:
             raise ValueError("Нужна одна открытая функция эталона.")
-        arena.register_task(refs[0], name=task)
+        arena.register_task(refs[0], name=task, allow_mutation=options.pop("allow_mutation"))
         for module, current in files.items():
             candidates = functions(module, "solution")
             if not candidates:
