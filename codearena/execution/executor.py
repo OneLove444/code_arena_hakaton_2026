@@ -1,7 +1,7 @@
 import math
 import multiprocessing as mp
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import replace
 from itertools import product
 from multiprocessing.connection import Connection
@@ -13,57 +13,126 @@ from .watchdog import Watchdog
 from .worker import Worker
 
 
-def _run_child(sender: Connection, solution: Solution, case: TestCase, config: RunConfig) -> None:
-    with sender:
-        result = Worker().run(solution, case, config)
+def _run_child(pipe: Connection, solution: Solution) -> None:
+    with pipe:
+        while True:
+            try:
+                case, config, measure_memory = pipe.recv()
+            except EOFError:
+                return
+            result = Worker().run(solution, case, config, measure_memory=measure_memory)
+            try:
+                pipe.send(result)
+            except Exception as exc:
+                pipe.send(
+                    ExecutionResult(
+                        case.id,
+                        solution.id,
+                        Status.RUNTIME_ERROR,
+                        error=f"Cannot send result: {type(exc).__name__}: {exc}",
+                    )
+                )
+
+
+class ProcessSession:
+    """Sequential requests to one solution; replace its worker after failure."""
+
+    def __init__(self, solution: Solution):
+        self.solution = solution
+        self.process = None
+        self.pipe = None
+        self.io = ThreadPoolExecutor(max_workers=1)
+
+    def _start(self):
+        ctx = mp.get_context("spawn")
+        self.pipe, child = ctx.Pipe()
+        process = ctx.Process(target=_run_child, args=(child, self.solution), daemon=True)
         try:
-            sender.send(result)
-        except Exception as exc:
-            # Pickling happens before the pipe write, so an invalid return value
-            # can still be reported to the parent.
-            sender.send(ExecutionResult(case.id, solution.id, Status.RUNTIME_ERROR,
-                                        error=f"Cannot send result: {type(exc).__name__}: {exc}"))
+            process.start()
+            self.process = process
+        except BaseException:
+            self.pipe.close()
+            process.close()
+            raise
+        finally:
+            child.close()
 
+    def _stop(self):
+        if self.process is not None:
+            self.pipe.close()
+            Watchdog().wait_or_terminate(self.process, 0)
+            self.process.close()
+            self.process = None
 
-class ProcessExecutor:
-    def execute(self, solution: Solution, case: TestCase, config: RunConfig, *, allow_mutation: bool = False) -> ExecutionResult:
+    def _exchange(self, case, config, measure_memory):
+        self.pipe.send((case, config, measure_memory))
+        return self.pipe.recv()
+
+    def execute(self, case, config, *, allow_mutation=False, measure_memory=False):
         if not math.isfinite(config.timeout) or config.timeout <= 0:
             raise ValueError("timeout must be positive and finite")
-        ctx = mp.get_context("spawn")
-        receiver, sender = ctx.Pipe(duplex=False)
-        process = ctx.Process(target=_run_child, args=(sender, solution, case, config), daemon=True)
-        with receiver, sender:
-            try:
-                process.start()
-            except Exception as exc:
-                process.close()
-                return ExecutionResult(case.id, solution.id, Status.RUNTIME_ERROR,
-                                       error=f"Cannot start worker: {type(exc).__name__}: {exc}")
-            sender.close()
-            # Drain concurrently: a large payload could otherwise fill the
-            # pipe and prevent an already finished solution from exiting.
-            with ThreadPoolExecutor(max_workers=1) as reader:
-                try:
-                    reply = reader.submit(receiver.recv)
-                    if not Watchdog().wait_or_terminate(process, config.timeout):
-                        return ExecutionResult(case.id, solution.id, Status.TIME_LIMIT_EXCEEDED,
-                                               error=f"Timeout after {config.timeout}s")
-                    try:
-                        result = reply.result()
-                    except Exception as exc:
-                        return ExecutionResult(case.id, solution.id, Status.RUNTIME_ERROR,
-                                               error=f"Missing worker result (exit {process.exitcode}): {exc!r}")
-                finally:
-                    if process.is_alive():
-                        Watchdog().wait_or_terminate(process, 0)
-                    process.close()
-
+        try:
+            if self.process is None:
+                self._start()
+            reply = self.io.submit(self._exchange, case, config, measure_memory)
+            if not wait([reply], timeout=config.timeout).done:
+                self._stop()
+                # Finish the interrupted exchange before reusing this session.
+                wait([reply])
+                return ExecutionResult(
+                    case.id,
+                    self.solution.id,
+                    Status.TIME_LIMIT_EXCEEDED,
+                    error=f"Timeout after {config.timeout}s",
+                )
+            result = reply.result()
+        except Exception as exc:
+            code = None
+            if self.process is not None:
+                self.process.join(0.1)
+                code = self.process.exitcode
+            self._stop()
+            return ExecutionResult(
+                case.id,
+                self.solution.id,
+                Status.RUNTIME_ERROR,
+                error=f"Worker error (exit {code}): {exc!r}",
+            )
         if result.status == Status.SUCCESS and result.mutated and not allow_mutation:
             result.status = Status.INPUT_MUTATION
         return result
 
-    def execute_many(self, solutions: list[Solution], cases: list[TestCase], config: RunConfig, *, allow_mutation: bool = False) -> list[ExecutionResult]:
+    def close(self):
+        self._stop()
+        self.io.shutdown()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class ProcessExecutor:
+    def session(self, solution: Solution) -> ProcessSession:
+        return ProcessSession(solution)
+
+    def execute(
+        self, solution: Solution, case: TestCase, config: RunConfig, *, allow_mutation: bool = False
+    ) -> ExecutionResult:
+        with self.session(solution) as session:
+            return session.execute(case, config, allow_mutation=allow_mutation)
+
+    def execute_many(
+        self,
+        solutions: list[Solution],
+        cases: list[TestCase],
+        config: RunConfig,
+        *,
+        allow_mutation: bool = False,
+    ) -> list[ExecutionResult]:
         """Run all solution/case pairs; results follow solution then case order."""
+
         def run_pair(pair):
             solution, case = pair
             return self.execute(solution, case, config, allow_mutation=allow_mutation)
@@ -83,7 +152,12 @@ class ProcessExecutor:
             raise ValueError("all runs must use the same solution and test case")
         for run in runs[1:]:
             if (run.status, run.output, run.error, run.mutated) != (
-                first.status, first.output, first.error, first.mutated
+                first.status,
+                first.output,
+                first.error,
+                first.mutated,
             ):
-                return replace(first, status=Status.NON_DETERMINISTIC, error="Repeated executions disagree")
+                return replace(
+                    first, status=Status.NON_DETERMINISTIC, error="Repeated executions disagree"
+                )
         return first

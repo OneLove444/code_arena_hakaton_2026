@@ -85,3 +85,22 @@ def test_correctness_mismatch():
     cases = [Case(args=([1, 2],), expected=[1, 2], size=2)]
     checks = check_solutions_parallel([("double", double, cases)], timeout=2.0)
     assert checks[0].passed == 0
+
+
+def session_step(command):
+    import os
+    import time
+
+    if command == "hang":
+        time.sleep(20)
+    return os.getpid()
+
+
+def test_backend_reuses_shared_worker_and_recovers_after_timeout():
+    with IsolatedSession(session_step, timeout=3) as session:
+        first = session.run(("pid",))
+        assert first.ok
+        assert session.run(("pid",)).value == first.value
+        assert session.run(("hang",), timeout=0.1).timed_out
+        recovered = session.run(("pid",))
+        assert recovered.ok and recovered.value != first.value

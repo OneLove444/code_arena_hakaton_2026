@@ -42,6 +42,7 @@ class ExecutionResult:
     peak_memory: int | None = None
     stdout: str = ""
     mutated: bool = False
+    traceback: str | None = None
 
 
 @dataclass
