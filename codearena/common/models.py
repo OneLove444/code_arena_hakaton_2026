@@ -64,6 +64,8 @@ class BenchmarkResult:
     repeats: int
     status: Status = Status.SUCCESS
     error: str | None = None
+    test_id: str | None = None
+    seed: int | None = None
 
 
 @dataclass
@@ -85,3 +87,6 @@ class Experiment:
     estimates: list[ComplexityEstimate] = field(default_factory=list)
     counterexamples: dict[str, TestCase] = field(default_factory=dict)
     worst_cases: dict[str, TestCase] = field(default_factory=dict)
+    # Separate evidence for the minimized inputs; original checks remain intact.
+    counterexample_checks: dict[str, CheckResult] = field(default_factory=dict)
+    benchmark_cases: list[TestCase] = field(default_factory=list)

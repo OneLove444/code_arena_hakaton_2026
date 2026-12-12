@@ -50,15 +50,24 @@ def as_run(experiment: Experiment) -> RunResult:
             row.crashed = failed.status == Status.RUNTIME_ERROR
             row.error = failed.reason or failed.execution.error or failed.status.value
             if case and case.id == failed.execution.test_id:
-                row.counterexample = CounterExample(
-                    case.args,
-                    case.kwargs,
-                    failed.expected,
-                    failed.execution.output,
-                    failed.execution.error,
-                    case.size,
-                    True,
-                )
+                original = next((c for c in experiment.cases if c.id == case.id), None)
+                evidence = experiment.counterexample_checks.get(name)
+                # Old reports lack minimized evidence. Use the original check
+                # only if the original payload is exactly the same.
+                if evidence is None and original == case:
+                    evidence = failed
+                if (evidence is not None and evidence.execution.test_id == case.id
+                        and evidence.execution.solution_id == name
+                        and evidence.status == failed.status):
+                    row.counterexample = CounterExample(
+                        case.args,
+                        case.kwargs,
+                        evidence.expected,
+                        evidence.execution.output,
+                        evidence.execution.error,
+                        original.size if original is not None else case.size,
+                        original is not None and (original.args, original.kwargs) != (case.args, case.kwargs),
+                    )
         elif row.eligible:
             row.status = Status.SUCCESS
         rows.append(row)

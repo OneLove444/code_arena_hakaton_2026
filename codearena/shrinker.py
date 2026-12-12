@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, Callable
 
 from .executor import IsolatedSession, values_equal
@@ -146,22 +147,26 @@ def shrink_counterexample(
 
     session = IsolatedSession(solution, timeout=timeout)
     steps = 0
+    wanted = "timeout" if error and "timeout" in error.lower() else ("error" if error else "wrong_answer")
+
+    def evaluate(trial_args: tuple, trial_kwargs: dict):
+        ref_args, ref_kwargs = deepcopy((trial_args, trial_kwargs))
+        try:
+            ref_value = deepcopy(reference(*ref_args, **ref_kwargs))
+        except Exception:
+            return None
+        sol_args, sol_kwargs = deepcopy((trial_args, trial_kwargs))
+        got = session.run(sol_args, sol_kwargs, timeout=timeout)
+        status = got.status if not got.ok else ("ok" if values_equal(got.value, ref_value) else "wrong_answer")
+        return ref_value, got, status
 
     def still_fails(trial_args: tuple, trial_kwargs: dict) -> bool:
         nonlocal steps
+        if steps >= max_steps:
+            return False
         steps += 1
-        if steps > max_steps:
-            return False
-        try:
-            exp = reference(*trial_args, **trial_kwargs)
-        except Exception:
-            return False
-        got = session.run(trial_args, trial_kwargs, timeout=timeout)
-        if got.timed_out:
-            return True
-        if got.status == "error":
-            return True
-        return not values_equal(got.value, exp)
+        result = evaluate(trial_args, trial_kwargs)
+        return result is not None and result[2] == wanted
 
     try:
         current_args, current_kwargs = args, dict(kwargs)
@@ -175,19 +180,16 @@ def shrink_counterexample(
             current_args, current_kwargs = _replace_arg(current_args, current_kwargs, idx, shrunk)
 
         minimized = _payload_len(current_args, current_kwargs) < _payload_len(args, kwargs)
-        try:
-            new_expected = reference(*current_args, **current_kwargs)
-        except Exception:
-            new_expected = expected
-        got = session.run(current_args, current_kwargs, timeout=timeout)
-        new_actual = got.value if got.ok else None
-        new_error = got.error if not got.ok else None
+        result = evaluate(current_args, current_kwargs)
+        if result is None or result[2] != wanted:
+            return CounterExample(args, kwargs, expected, actual, error, original_size, False)
+        new_expected, got, _ = result
         return CounterExample(
             args=current_args,
             kwargs=current_kwargs,
             expected=new_expected,
-            actual=new_actual if new_error is None else actual,
-            error=new_error,
+            actual=got.value,
+            error=got.error if not got.ok else None,
             original_size=original_size,
             minimized=minimized or (current_args, current_kwargs) != (args, kwargs),
         )
