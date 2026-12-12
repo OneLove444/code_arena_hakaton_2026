@@ -1,4 +1,5 @@
 import base64
+import json
 import math
 import secrets
 from copy import deepcopy
@@ -9,6 +10,8 @@ from flask import Flask, Response, abort, redirect, request
 from jinja2 import Environment, FileSystemLoader
 from matplotlib.figure import Figure
 
+from ..common.models import RunConfig, TestCase
+from ..execution.upload import execute_file
 from ..ranking import TimeMetric, apply_ranking
 from ..registry import RunResult
 from ..storage import RunStorage, Storage, export_json, import_json
@@ -61,14 +64,34 @@ def render_report(run: RunResult | None, **context) -> str:
     )
 
 
-def create_app(path=".arena/history.db", initial=None, *, storage: RunStorage | None = None):
+def create_app(
+    path=".arena/history.db",
+    initial=None,
+    *,
+    storage: RunStorage | None = None,
+    trusted_uploads=False,
+):
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=8 * 1024 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"]
     )
     if storage is None:
         storage = Storage(path)
-    token = secrets.token_urlsafe(32)
+    upload_token = secrets.token_urlsafe(32)
+
+    def can_execute():
+        return trusted_uploads and request.remote_addr in ("127.0.0.1", "::1")
+
+    @app.before_request
+    def check_upload():
+        if request.endpoint not in ("experiment", "execute_upload"):
+            return
+        if not can_execute():
+            abort(403)
+        if request.method == "POST" and not secrets.compare_digest(
+            request.form.get("token", "").encode(), upload_token.encode()
+        ):
+            abort(403)
 
     @app.after_request
     def protect(response):
@@ -78,12 +101,8 @@ def create_app(path=".arena/history.db", initial=None, *, storage: RunStorage | 
 
     @app.route("/new", methods=["GET", "POST"])
     def experiment():
-        if request.remote_addr not in ("127.0.0.1", "::1"):
-            abort(403)
         error = None
         if request.method == "POST":
-            if request.form.get("token") != token:
-                abort(403)
             try:
                 result = run_files(request.form, request.files)
             except ValueError as exc:
@@ -91,10 +110,10 @@ def create_app(path=".arena/history.db", initial=None, *, storage: RunStorage | 
             else:
                 return redirect(f"/?run={storage.save(result)}", code=303)
         return templates.get_template("new.html").render(
-            token=token, error=error, form=request.form, online=True
+            token=upload_token, error=error, form=request.form, online=True
         ), 400 if error else 200
 
-    def page(error=None):
+    def page(error=None, execution=None):
         history = storage.list_runs(limit=-1)
         current = 0 if initial or not history else history[0]["id"]
         try:
@@ -126,6 +145,10 @@ def create_app(path=".arena/history.db", initial=None, *, storage: RunStorage | 
             run_id=run_id,
             speed=speed,
             error=error,
+            upload_token=upload_token if can_execute() else None,
+            execution=execution,
+            manual=request.endpoint == "execute_upload",
+            fields=request.form,
         )
 
     @app.get("/")
@@ -142,6 +165,27 @@ def create_app(path=".arena/history.db", initial=None, *, storage: RunStorage | 
                 "Проверьте файл. Нужен JSON одного запуска CodeArena с задачей и решениями."
             ), 400
         return redirect(f"/?run={run_id}", code=303)
+
+    @app.post("/execute")
+    def execute_upload():
+        file = request.files.get("solution")
+        if file is None or not (file.filename or "").lower().endswith(".py"):
+            return page("Выберите файл .py."), 400
+        try:
+            args = json.loads(request.form.get("args", "[]"))
+            kwargs = json.loads(request.form.get("kwargs", "{}"))
+            if not isinstance(args, list) or not isinstance(kwargs, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return page(
+                "Введите позиционные аргументы как JSON-массив, а именованные как JSON-объект."
+            ), 400
+        entrypoint = request.form.get("entrypoint", "").strip()
+        if not entrypoint.isidentifier():
+            return page("Укажите имя функции Python."), 400
+        case = TestCase("web", tuple(args), kwargs, "manual", len(args), 0)
+        result = execute_file(file.read(), entrypoint, case, RunConfig(timeout=3))
+        return page(execution=result)
 
     @app.errorhandler(413)
     def too_large(error):

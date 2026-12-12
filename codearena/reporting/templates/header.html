@@ -13,7 +13,7 @@
 <input id="file" name="report" type="file" accept=".json,application/json" required onchange="this.form.requestSubmit()">
 <label for="file" class="button">↑ Загрузить JSON</label>
 </form>
-<a class="button primary" href="/new">＋ Новый эксперимент</a>{% endif %}</div>{% endif %}</nav>
+{% if upload_token %}<a class="button primary" href="/new">＋ Новый эксперимент</a>{% endif %}{% endif %}</div>{% endif %}</nav>
 <svg class="forest" aria-hidden="true" width="100%" height="42">
 <defs><pattern id="trees" width="154" height="42" patternUnits="userSpaceOnUse">
 <path d="M0 42V35H154V42 M8 36L22 15L36 36 M38 36L56 4L74 36 M85 36L95 20L105 36 M113 36L127 11L141 36" fill="#32665c"/>
