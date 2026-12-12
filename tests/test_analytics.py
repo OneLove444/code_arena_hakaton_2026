@@ -273,3 +273,29 @@ def test_categories_and_comparison(tmp_path):
     exp.benchmark_cases[0].seed += 1
     store.save(as_run(exp))
     assert "Сравнение недоступно" in client.get("/?run=3&baseline=1").text
+
+def test_import_excludes_incomplete_profile():
+    from codearena.reporting.pareto import frontier
+    from codearena.reporting.dashboard import explain_run
+
+    run = sample()
+    fast = next(s for s in run.solutions if s.name == "fast")
+
+    fast.profile = [
+        ProfilePoint(10, 0.0001, 0)
+    ]
+
+    restored = import_json(export_json(run).encode())
+
+    fast = next(
+        s for s in restored.solutions
+        if s.name == "fast"
+    )
+
+    assert not fast.eligible
+    assert fast.rank is None
+    assert "fast" not in frontier(restored)
+    assert all(
+        "fast" not in text
+        for text in explain_run(restored)
+    )

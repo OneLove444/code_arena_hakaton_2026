@@ -34,6 +34,21 @@ def valid_sample(b):
         and b.peak_memory >= 0
     )
 
+def profile_points(samples):
+    grouped = defaultdict(list)
+
+    for sample in samples:
+        if valid_sample(sample):
+            grouped[sample.size].append(sample)
+
+    return [
+        ProfilePoint(
+            size=size,
+            time_ms=median(b.median_time for b in group) * 1000,
+            memory_kb=max(b.peak_memory for b in group) / 1024,
+        )
+        for size, group in sorted(grouped.items())
+    ]
 
 def as_run(experiment: Experiment, category: str = "") -> RunResult:
     """One row per solution. Use median time and peak bytes per input size."""
@@ -59,17 +74,18 @@ def as_run(experiment: Experiment, category: str = "") -> RunResult:
     for name in dict.fromkeys([*checks, *profiles, *invalid]):
         failures = [c for c in checks[name] if c.status != Status.SUCCESS]
         total = len(checks[name])
-        points = []
-        measured = set()
-        for size, samples in sorted(profiles[name].items()):
-            measured.update((b.category, size) for b in samples)
-            points.append(
-                ProfilePoint(
-                    size,
-                    median(b.median_time for b in samples) * 1000,
-                    max(b.peak_memory for b in samples) / 1024,
-                )
-            )
+        samples = [
+            sample
+            for group in profiles[name].values()
+            for sample in group
+        ]
+
+        points = profile_points(samples)
+
+        measured = {
+            (sample.category, sample.size)
+            for sample in samples
+        }
         models = {
             e.model
             for e in experiment.estimates
@@ -137,6 +153,13 @@ def as_run(experiment: Experiment, category: str = "") -> RunResult:
         cfg.repeats,
         rows,
         {},
-        extra={"experiment": schema.dump_python(experiment, mode="json", fallback=repr)},
+        extra={
+            "experiment": schema.dump_python(
+                experiment,
+                mode="json",
+                fallback=repr,
+            ),
+            "category": category,
+        },
     )
     return apply_ranking(run, "default")
