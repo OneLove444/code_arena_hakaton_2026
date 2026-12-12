@@ -190,6 +190,11 @@ def test_run_builds_experiment_with_case_metadata(tmp_path):
         assert isinstance(case.seed, int)
     assert "experiment" in result.extra
     assert result.extra["experiment"]["task"] == "sorting"
+    assert "fast" in experiment.worst_cases
+    worst = experiment.worst_cases["fast"]
+    assert worst.size == max(result.sizes)
+    ranked_sizes = {point.size for sol in result.solutions if sol.eligible for point in sol.profile}
+    assert ranked_sizes == set(result.sizes)
 
 
 def _alternates(data):
@@ -249,6 +254,63 @@ def test_broken_reference_invalidates_experiment(tmp_path):
         )
     assert arena.last_result is None
     assert arena.storage.list_runs("sorting") == []
+
+
+def test_partial_reference_failure_still_invalidates(tmp_path):
+    import pytest
+    from codearena.common.exceptions import InvalidReferenceError
+
+    arena = Arena(storage_path=tmp_path / "h.db")
+    arena.register_task(_flaky_ref, name="sorting")
+    arena.register_solution(_wrong_on_16, "sorting", name="wrong")
+    with pytest.raises(InvalidReferenceError, match="размер 16"):
+        arena.run(
+            task="sorting",
+            sizes=[8, 16],
+            timeout=2.0,
+            repeats=1,
+            cases_per_size=1,
+            seed=2,
+            store=True,
+            verbose=False,
+        )
+    assert arena.storage.list_runs() == []
+
+
+def test_invalid_reference_message_for_timeout_and_missing():
+    from codearena.arena import _invalid_reference_message
+    from codearena.common.enums import Status
+    from codearena.common.models import ExecutionResult, TestCase
+    from codearena.core.task import Task
+
+    spec = Task("sorting", _ref)
+    case = TestCase("sorting:1", ([1, 2],), {}, "random", 2, 0)
+    assert "не вернул" in _invalid_reference_message(spec, [case], {})
+    timed_out = ExecutionResult(case.id, "ref", Status.TIME_LIMIT_EXCEEDED, error="timeout")
+    message = _invalid_reference_message(spec, [case], {case.id: timed_out})
+    assert "TIME_LIMIT_EXCEEDED" in message
+    assert "Эксперимент некорректен" in message
+    ok = ExecutionResult(case.id, "ref", Status.SUCCESS, output=[1, 2])
+    assert _invalid_reference_message(spec, [case], {case.id: ok}) is None
+    assert _invalid_reference_message(Task("props", None), [case], {}) is None
+
+
+def test_adaptive_off_does_not_record_worst_cases(tmp_path):
+    arena = Arena(storage_path=tmp_path / "h.db")
+    arena.register_task(_ref, name="sorting")
+    arena.register_solution(_fast, "sorting", name="fast")
+    arena.run(
+        task="sorting",
+        sizes=[8],
+        timeout=2.0,
+        repeats=1,
+        cases_per_size=1,
+        seed=4,
+        store=False,
+        verbose=False,
+        adaptive=False,
+    )
+    assert arena.last_experiment.worst_cases == {}
 
 
 def test_stability_and_profiling_errors_reach_every_report(tmp_path):

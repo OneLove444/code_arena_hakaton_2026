@@ -374,9 +374,9 @@ class Arena:
             if len(valid) >= 2:
                 experiment.estimates.append(ComplexityAnalyzer().estimate(valid))
             if adaptive and pairs:
-                selected = AdaptiveTesting().select(pairs, 1)
-                if selected:
-                    experiment.worst_cases[sol.id] = selected[0]
+                worst = _adaptive_iteration(sol, spec, pairs, config, seed=seed)
+                if worst is not None:
+                    experiment.worst_cases[sol.id] = worst
             if profile_hotspots and profile_cases:
                 case = profile_cases[0]
                 try:
@@ -524,6 +524,50 @@ def _build_cases(
 def _isolated(case: TestCase) -> TestCase:
     """Independent copy so the reference cannot mutate inputs seen by solutions."""
     return deepcopy(case)
+
+
+def _adaptive_iteration(
+    sol: Solution,
+    spec: Task,
+    pairs: list[tuple[TestCase, object]],
+    config: RunConfig,
+    *,
+    seed: int,
+) -> TestCase | None:
+    """One hunt step: slowest same-size input → mutate at the same n → keep the slower."""
+    hunter = AdaptiveTesting()
+    target = max(case.size for case, _bench in pairs)
+    hunt: list[tuple[TestCase, object]] = [
+        (case, bench) for case, bench in pairs if case.size == target
+    ]
+    extras = _build_cases(
+        spec, [target], seed=seed + 19, cases_per_size=2, cover_patterns=False
+    )
+    seen = {case.id for case, _bench in hunt}
+    for case in extras:
+        if case.id in seen:
+            continue
+        bench = Benchmark().run(sol, deepcopy(case), config)
+        if bench.status != Status.SUCCESS or not math.isfinite(bench.median_time):
+            continue
+        hunt.append((case, bench))
+        seen.add(case.id)
+    selected = hunter.select(hunt, 1)
+    if not selected:
+        return None
+    original = selected[0]
+    original_time = next(bench.median_time for case, bench in hunt if case.id == original.id)
+    mutant = hunter.mutate(original, seed + 97)
+    if mutant.size != original.size:
+        return original
+    mutant_bench = Benchmark().run(sol, deepcopy(mutant), config)
+    if (
+        mutant_bench.status == Status.SUCCESS
+        and math.isfinite(mutant_bench.median_time)
+        and mutant_bench.median_time > original_time
+    ):
+        return mutant
+    return original
 
 
 def _run_reference(spec: Task, cases: list[TestCase], config: RunConfig) -> dict[str, ExecutionResult]:

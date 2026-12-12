@@ -1,56 +1,63 @@
-"""Adaptive selection of test cases and repeat counts for stable measurements."""
+"""Adaptive worst-case search: compare same-size inputs, then mutate content."""
 
 from __future__ import annotations
 
 import random
+from copy import deepcopy
 
 from ..common.models import BenchmarkResult, TestCase
 
 
 def _container_len(value: object) -> int | None:
-    """Return the length of a container-like arg, or None for scalars."""
-    if isinstance(value, (list, tuple, bytes)):
-        return len(value)
-    if isinstance(value, str):
+    if isinstance(value, (list, tuple, bytes, str)):
         return len(value)
     return None
 
 
-class AdaptiveTesting:
-    """Choose input sizes and repeats to get a more stable complexity estimate.
+def _perturb(value: object, rng: random.Random) -> object:
+    """Change content without changing length."""
+    if isinstance(value, list) and len(value) >= 2:
+        out = list(value)
+        choice = rng.choice(("shuffle", "reverse", "duplicates", "rotate"))
+        if choice == "reverse":
+            out.reverse()
+        elif choice == "duplicates":
+            out[rng.randrange(len(out))] = deepcopy(out[rng.randrange(len(out))])
+        elif choice == "rotate":
+            shift = rng.randrange(1, len(out))
+            out = out[shift:] + out[:shift]
+        else:
+            rng.shuffle(out)
+        return out
+    if isinstance(value, tuple) and len(value) >= 2:
+        return tuple(_perturb(list(value), rng))
+    if isinstance(value, str) and len(value) >= 2:
+        chars = list(value)
+        rng.shuffle(chars)
+        return "".join(chars)
+    if isinstance(value, bytes) and len(value) >= 2:
+        data = bytearray(value)
+        rng.shuffle(data)
+        return bytes(data)
+    return deepcopy(value)
 
-    The default sizes in ``RunConfig`` may be too close together (e.g. 100, 1000,
-    10000) or too large to fit within the timeout. This module expands that set
-    with geometric sizes spread across decades and scales repeats so that fast
-    cases get more runs (better median) while slow ones are not over-measured.
-    """
+
+class AdaptiveTesting:
+    """Hunt inputs of a fixed size that make a solution slower."""
 
     def mutate(self, case: TestCase, seed: int) -> TestCase:
-        """Return a copy of ``case`` with a perturbed size (used for noise checks).
-
-        The reported ``size`` always matches the actual length of the input so
-        downstream complexity estimation is not fooled by a mismatch.
-        """
+        """Return a same-size variant with shuffled or duplicated content."""
         rng = random.Random(seed)
-        factor = rng.choice([0.5, 0.8, 1.0, 1.2, 2.0])
-        target = max(1, int(case.size * factor))
-
-        args = case.args
-        actual: int | None = None
-        if args:
-            first = args[0]
-            if _container_len(first) is not None:
-                new_first = type(first)(first[:target])
-                args = (new_first,) + args[1:]
-                actual = _container_len(new_first)
-        size = actual if actual is not None else target
-
+        args = tuple(_perturb(value, rng) for value in case.args)
+        kwargs = {key: _perturb(value, rng) for key, value in case.kwargs.items()}
+        first = args[0] if args else None
+        actual = _container_len(first)
         return TestCase(
-            id=case.id,
+            id=f"{case.id}:mut:{seed}",
             args=args,
-            kwargs=case.kwargs,
-            category=case.category,
-            size=size,
+            kwargs=kwargs,
+            category="adaptive",
+            size=case.size if actual is None else actual,
             seed=seed,
         )
 
@@ -59,28 +66,19 @@ class AdaptiveTesting:
         samples: list[tuple[TestCase, BenchmarkResult]],
         count: int,
     ) -> list[TestCase]:
-        """Pick the ``count`` worst inputs, i.e. those with the largest runtime.
-
-        Worst-case hunting should focus on the slowest inputs, so samples are
-        ranked by ``median_time`` descending. Ties are broken by size to keep
-        a stable, deterministic order.
-        """
+        """Pick the slowest inputs among those that share the largest size."""
         if count <= 0 or not samples:
             return []
-
-        def sort_key(item: tuple[TestCase, BenchmarkResult]) -> tuple[float, int]:
-            case, result = item
-            return (-result.median_time, case.size)
-
-        ordered = sorted(samples, key=sort_key)
-        picked = [case for case, _result in ordered[:count]]
-
-        # De-duplicate by size while preserving worst-first order.
-        seen: set[int] = set()
-        unique: list[TestCase] = []
-        for case in picked:
-            if case.size in seen:
+        target = max(case.size for case, _result in samples)
+        same_size = [(case, result) for case, result in samples if case.size == target]
+        same_size.sort(key=lambda item: (-item[1].median_time, item[0].id))
+        picked: list[TestCase] = []
+        seen: set[str] = set()
+        for case, _result in same_size:
+            if case.id in seen:
                 continue
-            seen.add(case.size)
-            unique.append(case)
-        return unique[:count]
+            seen.add(case.id)
+            picked.append(case)
+            if len(picked) >= count:
+                break
+        return picked
