@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeArena · {{ run.task if run else 'История запусков' }}</title>
+<style>{% include 'style.css' %}</style>
+<header><nav><strong><i>&lt;/&gt;</i> CodeArena</strong>
+{% if online %}
+<form action="/import" method="post" enctype="multipart/form-data">
+<input id="file" name="report" type="file" accept=".json,application/json" required onchange="this.form.requestSubmit()">
+<label for="file" class="button primary">↑ Загрузить JSON</label>
+</form>
+{% endif %}</nav></header>
+<main>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if online and (history or initial) %}
+<form class="history">
+<label for="run">История запусков</label>
+<select id="run" name="run" onchange="this.form.submit()">
+{% if initial %}<option value="0">Текущий запуск · {{ initial.task }}</option>{% endif %}
+{% for h in history %}<option value="{{ h.id }}" {% if run_id==h.id %}selected{% endif %}>#{{ h.id }} · {{ h.task_name }} · {{ h.timestamp[:19]|replace('T',' ') }}</option>{% endfor %}
+</select>
+</form>
+{% endif %}
+{% if not run %}
+<section class="empty"><i>&lt;/&gt;</i><h1>Первый эксперимент</h1>
+<p>Загрузите JSON из CodeArena или запустите соревнование в этом проекте и обновите страницу.</p>
+<code>python examples/sorting_contest.py</code>
+<p>Результаты из .arena/history.db появятся здесь автоматически при открытии страницы.</p></section>
+{% else %}
+<div class="row"><div><h1>{{ run.task }}</h1>
+<span>{{ run.timestamp[:19]|replace('T',' ') }} · Seed {{ run.seed }} · Повторов {{ run.repeats }} · Лимит {{ run.timeout }} с</span></div>
+{% if online %}<div class="actions">
+{% for fmt in ['html','json'] %}<a class="button" href="/?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}&amp;download={{ fmt }}">↓ {{ fmt|upper }}</a>{% endfor %}
+</div>{% endif %}</div>
+<div class="summary">
+<div>Лидер рейтинга<b>{{ ranked[0].name if ranked else 'Нет данных' }}</b></div>
+<div>В рейтинге<b>{{ ranked|length }} из {{ run.solutions|length }}</b></div>
+<div>Размеры входа<b>{{ run.sizes|join(' · ') }}</b></div>
+</div>
+<section><div class="row"><h2>Рейтинг решений</h2>
+{% if online %}
+<form class="weights"><input type="hidden" name="run" value="{{ run_id }}">
+{% set w = (run.weights.get('time',0)*100)|round|int %}
+<label>Время <output id="wt">{{ w }}%</output>
+<input type="range" min="0" max="100" name="speed" value="{{ w }}" oninput="wt.value=this.value+'%';wm.value=(100-this.value)+'%'"></label>
+<span>Память <output id="wm">{{ 100-w }}%</output></span>
+<button>Применить</button></form>
+{% endif %}</div>
+<p>Применённые веса · {% for key,value in run.weights.items() %}{{ {'time':'время','memory':'память'}.get(key,key) }} {{ '%g'|format(value*100) }}% {% endfor %}</p>
+<div class="scroll"><table><thead><tr><th>Место</th><th>Решение</th><th>Тесты</th><th>Время, мс</th><th>Пик, КБ</th><th>Сложность</th><th>Статус</th></tr></thead>
+<tbody>{% for s in run.solutions %}
+<tr><td>{{ s.rank or '·' }}</td><td><strong>{{ s.name }}</strong></td><td>{{ s.tests_label }}</td>
+<td>{{ number(time(s)) }}</td><td>{{ number(s.peak_memory_kb) }}</td><td>{{ s.complexity or 'н/д' }}</td>
+<td>{% if s.eligible %}<em>Пройдено</em>{% else %}<em class="bad">{{ 'Таймаут' if s.timeout else 'Ошибка' if s.crashed else 'Вне рейтинга' }}</em>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+<small>Время на максимальном размере входа, пиковая память по всем размерам.</small></section>
+{% if run.solutions|selectattr('profile')|list %}
+<div class="legend">{% for s in run.solutions %}{% if s.profile %}<strong style="--color:{{ colors[loop.index0 % colors|length] }}">{{ s.name }}</strong>{% endif %}{% endfor %}</div>
+<div class="charts">
+{% for key,title in [('time_ms','Время, мс'),('memory_kb','Память, КБ')] %}
+<section><h2>{{ title }}</h2><img alt="{{ title }} в зависимости от размера входа" src="data:image/png;base64,{{ chart(run,key) }}"></section>
+{% endfor %}</div>
+{% else %}<p>Нет замеров для графиков.</p>{% endif %}
+{% for s in run.solutions %}
+{% if s.error or s.counterexample or s.hotspots or s.timeout %}
+<details><summary>{{ s.name }} · {{ 'Профиль' if s.eligible else 'Причина исключения' }}</summary>
+{% if s.timeout %}Превышен лимит времени{% endif %}
+{% if s.error %}<pre>{{ s.error }}</pre>{% endif %}
+{% if s.counterexample %}<pre>{{ s.counterexample.format() }}</pre>{% endif %}
+{% if s.hotspots %}<pre>{{ s.hotspots }}</pre>{% endif %}</details>
+{% endif %}{% endfor %}
+{% endif %}
+</main></html>
