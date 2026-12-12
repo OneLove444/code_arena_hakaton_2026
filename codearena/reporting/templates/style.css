@@ -1,16 +1,16 @@
 *{box-sizing:border-box}
-body{margin:0;background:#f4f6fb;color:#192342;font:15px/1.5 system-ui,sans-serif}
-header{background:#151c3c;color:white}
+body{margin:0;background:#eef6f4;color:#113936;font:15px/1.5 system-ui,sans-serif}
+header{background:#0b3933;color:white}
 main,nav{width:min(1120px,93%);margin:auto}
 nav,.row,.history,.weights,.actions,.legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 nav,.row{justify-content:space-between}
 nav{padding:16px 0;font-size:21px}
-i{font:bold 17px monospace;background:#6558fa;color:white;padding:8px;border-radius:10px}
+i{font:bold 17px monospace;background:#b82c44;color:white;padding:8px;border-radius:10px}
 main{padding:30px 0 64px}
 .history{margin-bottom:26px}
 select,button,.button{background:white;border:1px solid #d5dbeb;padding:10px 15px;border-radius:9px;color:#303b59;font:600 14px system-ui;cursor:pointer;text-decoration:none;max-width:100%}
-button,.primary{background:#5345df;color:white;border:1px solid transparent}
-.primary{background:#695df9}
+button,.primary{background:#07634f;color:white;border:1px solid transparent}
+.primary{background:#ba2c43}
 button:hover,.button:hover{filter:brightness(.93)}
 #file{position:absolute;width:1px;height:1px;opacity:0}
 #file:focus + label{outline:2px solid white}
@@ -19,11 +19,11 @@ h1{font-size:clamp(28px,4vw,40px);letter-spacing:-1px;line-height:1.2}
 h2{font-size:19px}
 p,small,span,.history{color:#596781;font-size:14px}
 .summary,.charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:24px 0}
-.summary div,section,details{background:white;padding:22px;border-radius:16px;border:1px solid #e0e5f1;box-shadow:0 3px 8px #16224c04}
-.summary div:first-child{background:#4436bc;color:white}
+.summary div,section,details{background:white;padding:22px;border-radius:16px;border:1px solid #d5e5e2;box-shadow:0 3px 8px #16224c04}
+.summary div:first-child{background:linear-gradient(115deg,#075344,#138170);color:white}
 b{display:block;font-size:23px;margin-top:8px}
 main{overflow-wrap:anywhere}
-input[type=range]{accent-color:#5144de;vertical-align:middle;max-width:35vw}
+input[type=range]{accent-color:#05735c;vertical-align:middle;max-width:35vw}
 .weights{font-size:14px}
 .scroll{overflow:auto}
 table{width:100%;border-collapse:collapse;white-space:nowrap;margin:14px 0;font-variant-numeric:tabular-nums}
@@ -50,4 +50,30 @@ b{font-size:17px;margin:0}
 nav{font-size:16px}
 .button{padding:9px}
 .weights{gap:8px}
+}
+.lights,.forest{display:block}
+header{background-image:radial-gradient(#ffffff88 1px,transparent 1.5px),radial-gradient(#ffffff55 1px,transparent 1.5px);background-size:95px 71px,51px 55px}
+nav strong span{color:#ffd17b;font-size:23px}
+nav{padding:10px 0}
+nav .button:not(.primary){background:#103f38;color:white;border-color:#789f93}
+nav .primary{border-color:#e66a7e}
+.summary div:first-child{position:relative;overflow:hidden}
+.summary div:first-child:after{content:"❄";font-size:100px;position:absolute;right:-5px;top:-18px;color:#ffffff21}
+.experiment{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:22px}
+.experiment label{display:block;margin:14px 0 6px;font-size:14px;font-weight:600}
+.experiment input:not([type=range]),textarea{display:block;width:100%;margin-top:7px;padding:11px;border:1px solid #bdd4d0;border-radius:8px;font:inherit;color:#123e35;background:#f8fbfa}
+.experiment textarea{font:14px/1.6 monospace;resize:vertical;tab-size:4}
+.experiment .upload{padding:22px;border:2px dashed #7bb4a6;border-radius:12px;background:#effaf7}
+input::file-selector-button{background:#d4ede6;border:0;border-radius:6px;color:#095140;padding:8px;margin-right:10px;cursor:pointer}
+.config{grid-column:1/-1}
+.fields{display:grid;grid-template-columns:2fr repeat(4,1fr);gap:14px}
+.config .row{margin-top:16px}
+button:disabled{opacity:.7;cursor:progress}
+@media(max-width:740px){
+.experiment{grid-template-columns:minmax(0,1fr)}
+.fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.fields label:first-child{grid-column:1/-1}
+nav .actions{gap:6px}
+nav .button{font-size:12px}
+.forest{height:40px}
 }

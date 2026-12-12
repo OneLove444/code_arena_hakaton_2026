@@ -4,13 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CodeArena · {{ run.task if run else 'История запусков' }}</title>
 <style>{% include 'style.css' %}</style>
-<header><nav><strong><i>&lt;/&gt;</i> CodeArena</strong>
-{% if online %}
-<form action="/import" method="post" enctype="multipart/form-data">
-<input id="file" name="report" type="file" accept=".json,application/json" required onchange="this.form.requestSubmit()">
-<label for="file" class="button primary">↑ Загрузить JSON</label>
-</form>
-{% endif %}</nav></header>
+{% include "header.html" %}
 <main>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if online and (history or initial) %}
@@ -24,9 +18,9 @@
 {% endif %}
 {% if not run %}
 <section class="empty"><i>&lt;/&gt;</i><h1>Первый эксперимент</h1>
-<p>Загрузите JSON из CodeArena или запустите соревнование в этом проекте и обновите страницу.</p>
-<code>python examples/sorting_contest.py</code>
-<p>Результаты из .arena/history.db появятся здесь автоматически при открытии страницы.</p></section>
+<p>Добавьте эталон и решения на Python или загрузите готовый отчёт JSON.</p>
+<a class="button primary" href="/new">Новый эксперимент</a>
+</section>
 {% else %}
 <div class="row"><div><h1>{{ run.task }}</h1>
 <span>{{ run.timestamp[:19]|replace('T',' ') }} · Seed {{ run.seed }} · Повторов {{ run.repeats }} · Лимит {{ run.timeout }} с</span></div>

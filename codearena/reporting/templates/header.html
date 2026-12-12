@@ -1,0 +1,22 @@
+<header>
+<svg class="lights" aria-hidden="true" width="100%" height="42">
+<defs><pattern id="bulbs" width="240" height="42" patternUnits="userSpaceOnUse">
+<path d="M0 0Q120 44 240 0" fill="none" stroke="#90bca5" stroke-width="1.5"/>
+{% for x,y,c in [(24,12,'#ffc45c'),(72,23,'#f77b70'),(120,27,'#ffe19a'),(168,23,'#80e7d4'),(216,12,'#ffb064')] %}
+<ellipse cx="{{ x }}" cy="{{ y }}" rx="4" ry="6" fill="{{ c }}"/>
+<circle cx="{{ x }}" cy="{{ y }}" r="11" fill="{{ c }}" opacity=".12"/>
+{% endfor %}</pattern></defs><rect width="100%" height="42" fill="url(#bulbs)"/></svg>
+<nav><strong><i>&lt;/&gt;</i> CodeArena <span aria-hidden="true">❄</span></strong>
+{% if online %}<div class="actions">
+{% if token %}<a class="button" href="/">← К отчётам</a>{% else %}
+<form action="/import" method="post" enctype="multipart/form-data">
+<input id="file" name="report" type="file" accept=".json,application/json" required onchange="this.form.requestSubmit()">
+<label for="file" class="button">↑ Загрузить JSON</label>
+</form>
+<a class="button primary" href="/new">＋ Новый эксперимент</a>{% endif %}</div>{% endif %}</nav>
+<svg class="forest" aria-hidden="true" width="100%" height="42">
+<defs><pattern id="trees" width="154" height="42" patternUnits="userSpaceOnUse">
+<path d="M0 42V35H154V42 M8 36L22 15L36 36 M38 36L56 4L74 36 M85 36L95 20L105 36 M113 36L127 11L141 36" fill="#32665c"/>
+<path d="M0 42Q28 29 77 36T154 39V42 M22 40L38 17L54 40 M66 39L81 12L96 39 M119 42L138 22L151 42" fill="#eef6f4"/>
+<path d="M56 4L50 15L56 12L62 15Z" fill="#eef6f4"/></pattern></defs>
+<rect width="100%" height="42" fill="url(#trees)"/></svg></header>

@@ -27,16 +27,25 @@ from .registry import (
     signatures_compatible,
 )
 from .shrinker import shrink_counterexample
-from .storage import Storage
+from .storage import RunStorage, Storage
 
 
 class Arena:
-    def __init__(self, storage_path: str | Path = ".arena/history.db") -> None:
+    def __init__(
+        self, storage_path: str | Path = ".arena/history.db", *, storage: RunStorage | None = None
+    ) -> None:
         self.tasks: dict[str, Task] = {}
         self.solutions: dict[str, list[Solution]] = {}
-        self.storage = Storage(storage_path)
+        self._storage = storage
+        self._storage_path = storage_path
         self.last_result: RunResult | None = None
         self._custom_metrics: list = []
+
+    @property
+    def storage(self) -> RunStorage:
+        if self._storage is None:
+            self._storage = Storage(self._storage_path)
+        return self._storage
 
     # ------------------------------------------------------------------
     # Registration
@@ -309,7 +318,7 @@ class Arena:
             html_path = save_html(result, path)
             print(f"HTML-отчёт: {html_path.resolve()}")
         if serve:
-            serve_html(result, port=port)
+            serve_html(result, port=port, storage=self.storage)
         return html_path
 
 

@@ -1,4 +1,5 @@
 import json
+import re
 from io import BytesIO
 
 import pytest
@@ -86,3 +87,69 @@ def test_experiment_contract(tmp_path):
         "Quick Sort",
         "Bubble Sort",
     }
+
+
+class MemoryStorage:
+    def __init__(self):
+        self.runs = {}
+
+    def save(self, result):
+        key = len(self.runs) + 1
+        self.runs[key] = result
+        return key
+
+    def load(self, run_id):
+        return self.runs[run_id]
+
+    def list_runs(self, task=None, limit=20):
+        rows = [
+            dict(id=i, task_name=r.task, timestamp=r.timestamp, seed=r.seed)
+            for i, r in reversed(self.runs.items())
+            if task is None or r.task == task
+        ]
+        return rows if limit == -1 else rows[:limit]
+
+
+def test_uploaded_reference_with_injected_storage(tmp_path):
+    from codearena import Arena
+    from codearena.demo import mock_experiment
+    from codearena.reporting.storage import ExperimentStorage
+
+    store = MemoryStorage()
+    db = tmp_path / "unused.db"
+    assert Arena(db, storage=store).storage is store
+    client = create_app(db, storage=store).test_client()
+    token = re.search('name="token" value="([^"]+)"', client.get("/new").text)[1]
+    form = dict(
+        task="sorting",
+        sizes="20, 10",
+        cases="1",
+        repeats="1",
+        timeout="3",
+        seed="23",
+        speed="80",
+        token=token,
+        source="invalid source",
+    )
+    form["reference"] = (BytesIO(b"def ref(data: list[int]): return sorted(data)"), "ref.py")
+    form["solutions"] = (
+        BytesIO(b"def sort_copy(data: list[int]): return sorted(data)"),
+        "solution.py",
+    )
+    response = client.post("/new", data=form)
+    assert response.status_code == 303, response.text
+    result = store.load(1)
+    assert result.sizes == [10, 20] and result.seed == 23
+    assert result.solutions[0].eligible
+    assert client.get("/?run=1&speed=0&download=json").json["weights"]["memory"] == 1
+    assert result.weights["time"] == 0.8
+    experiments = ExperimentStorage(store)
+    experiments.save(mock_experiment())
+    assert experiments.history("sorting") == [mock_experiment()]
+    assert not db.exists()
+
+
+def test_local_upload_only(tmp_path):
+    client = create_app(tmp_path / "db").test_client()
+    assert client.post("/new").status_code == 403
+    assert client.get("/new", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
