@@ -80,7 +80,8 @@ arena.report()
 | `arena.py` / `registry.py` | Задачи, решения, декораторы, проверка сигнатур, `discover()` |
 | `generator.py` | Случайные и граничные тесты по аннотациям типов, `seed` |
 | `shrinker.py` | Поиск минимального контрпримера |
-| `executor.py` | Изолированные процессы, таймауты, параллельная проверка |
+| `execution/executor.py` | ProcessExecutor управляет процессами и таймаутами для Arena и загрузок через веб-интерфейс |
+| `executor.py` | Параллельная проверка решений и адаптер для API Arena, профилировщика и минимизатора |
 | `profiler.py` / `complexity.py` | Время, пиковая память Python-аллокаций, оценка O(…) |
 | `ranking.py` / `storage.py` / `dashboard.py` | Веса метрик, SQLite-история, HTML-отчёт |
 
