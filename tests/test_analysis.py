@@ -96,7 +96,7 @@ def test_profiler_report():
 # Benchmark
 # ---------------------------------------------------------------------------
 
-def test_benchmark_summarize_median():
+def test_benchmark_summarize_median_and_max_peak():
     runs = [
         ExecutionResult("t", "x", "SUCCESS", duration=1.0, peak_memory=10),
         ExecutionResult("t", "x", "SUCCESS", duration=3.0, peak_memory=20),
@@ -104,14 +104,28 @@ def test_benchmark_summarize_median():
     ]
     result = Benchmark().summarize(_case(), runs)
     assert result.median_time == 2.0
-    assert result.peak_memory == 20.0
+    assert result.peak_memory == 30  # max, not median
     assert result.repeats == 3
     assert result.solution_id == "x"
+
+
+def test_benchmark_summarize_excludes_failures():
+    runs = [
+        ExecutionResult("t", "x", "SUCCESS", duration=1.0, peak_memory=10),
+        ExecutionResult("t", "x", "TIME_LIMIT_EXCEEDED", duration=None, peak_memory=None),
+        ExecutionResult("t", "x", "RUNTIME_ERROR", duration=9.0, peak_memory=500),
+    ]
+    result = Benchmark().summarize(_case(), runs)
+    assert result.median_time == 1.0
+    assert result.peak_memory == 10
+    assert result.repeats == 1
 
 
 def test_benchmark_summarize_empty():
     result = Benchmark().summarize(_case(), [])
     assert result.median_time == float("inf")
+    assert result.peak_memory == 0
+    assert result.repeats == 0
 
 
 def test_benchmark_run_collects_times():
@@ -154,6 +168,18 @@ def test_complexity_empty():
     assert math.isinf(est.error)
 
 
+def test_complexity_rejects_mixed_solutions():
+    samples = [_bm(10, 0.01), BenchmarkResult("other", 50, "random", 0.1, 1024, 3)]
+    with pytest.raises(ValueError):
+        ComplexityAnalyzer().estimate(samples)
+
+
+def test_complexity_rejects_mixed_categories():
+    samples = [_bm(10, 0.01), BenchmarkResult("x", 50, "sorted", 0.1, 1024, 3)]
+    with pytest.raises(ValueError):
+        ComplexityAnalyzer().estimate(samples)
+
+
 # ---------------------------------------------------------------------------
 # AdaptiveTesting
 # ---------------------------------------------------------------------------
@@ -165,6 +191,32 @@ def test_adaptive_mutate_perturbs_size():
     assert isinstance(mutated.size, int)
 
 
+def test_adaptive_mutate_size_matches_actual():
+    # Reported size must equal the actual length of the container input.
+    for seed in range(5):
+        case = _case(100)
+        mutated = AdaptiveTesting().mutate(case, seed=seed)
+        assert len(mutated.args[0]) == mutated.size
+
+
+def test_adaptive_mutate_scalar_keeps_size():
+    case = TestCase("t", (42,), {}, "scalar", 42, 0)
+    mutated = AdaptiveTesting().mutate(case, seed=1)
+    assert mutated.size >= 1
+    assert mutated.args[0] == 42  # scalar untouched
+
+
+def test_adaptive_select_picks_slowest():
+    # Worst-case hunting must rank by runtime, not size.
+    samples = [
+        (TestCase("fast", ([0] * 10,), {}, "r", 10, 0), _bm(10, 0.1)),
+        (TestCase("slow", ([0] * 5,), {}, "r", 5, 0), _bm(5, 5.0)),
+        (TestCase("mid", ([0] * 100,), {}, "r", 100, 0), _bm(100, 0.5)),
+    ]
+    selected = AdaptiveTesting().select(samples, 2)
+    assert [c.id for c in selected] == ["slow", "mid"]
+
+
 def test_adaptive_select_respects_count():
     samples = [
         (TestCase(str(s), ([0] * s,), {}, "r", s, 0), _bm(s, 0.1))
@@ -172,8 +224,6 @@ def test_adaptive_select_respects_count():
     ]
     selected = AdaptiveTesting().select(samples, 3)
     assert len(selected) == 3
-    sizes = [c.size for c in selected]
-    assert sizes == sorted(sizes)
 
 
 def test_adaptive_select_empty():
