@@ -217,6 +217,40 @@ def _contest(tmp_path, func, **options):
     return arena, run
 
 
+def _flaky_ref(data: list[int]) -> list[int]:
+    if len(data) == 16:
+        raise ValueError("bad reference")
+    return sorted(data)
+
+
+def _wrong_on_16(data: list[int]) -> list[int]:
+    if len(data) == 16:
+        return []
+    return sorted(data)
+
+
+def test_broken_reference_invalidates_experiment(tmp_path):
+    import pytest
+    from codearena.common.exceptions import InvalidReferenceError
+
+    arena = Arena(storage_path=tmp_path / "h.db")
+    arena.register_task(_flaky_ref, name="sorting")
+    arena.register_solution(_wrong_on_16, "sorting", name="wrong")
+    with pytest.raises(InvalidReferenceError, match="Эксперимент некорректен"):
+        arena.run(
+            task="sorting",
+            sizes=[16],
+            timeout=2.0,
+            repeats=1,
+            cases_per_size=1,
+            seed=1,
+            store=True,
+            verbose=False,
+        )
+    assert arena.last_result is None
+    assert arena.storage.list_runs("sorting") == []
+
+
 def test_stability_and_profiling_errors_reach_every_report(tmp_path):
     from codearena.common.enums import Status
     from codearena.dashboard import render_console
