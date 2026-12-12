@@ -1,14 +1,13 @@
-import json
 from pathlib import Path
 
 from ..common.models import Experiment
-from ..storage import Storage
+from ..storage import RunStorage, Storage
 from .adapter import as_run, schema
 
 
-class SQLiteStorage:
-    def __init__(self, path: Path) -> None:
-        self.store = Storage(path)
+class ExperimentStorage:
+    def __init__(self, storage: RunStorage) -> None:
+        self.store = storage
 
     def save(self, experiment: Experiment) -> None:
         self.store.save(as_run(experiment))
@@ -23,12 +22,12 @@ class SQLiteStorage:
         return list(self._experiments(task))
 
     def _experiments(self, task):
-        with self.store._connect() as conn:
-            rows = conn.execute(
-                "SELECT results_json FROM runs WHERE (? IS NULL OR task_name=?) ORDER BY id DESC",
-                (task, task),
-            )
-            for row in rows:
-                data = json.loads(row[0]).get("extra", {}).get("experiment")
-                if data:
-                    yield schema.validate_python(data)
+        for info in self.store.list_runs(task, limit=-1):
+            data = self.store.load(info["id"]).extra.get("experiment")
+            if data:
+                yield schema.validate_python(data)
+
+
+class SQLiteStorage(ExperimentStorage):
+    def __init__(self, path: Path) -> None:
+        super().__init__(Storage(path))

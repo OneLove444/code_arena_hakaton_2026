@@ -61,7 +61,7 @@ def save_html(result: RunResult, path: str | Path | None = None) -> Path:
     return target
 
 
-def serve(result: RunResult, host: str = "127.0.0.1", port: int = 8000) -> None:
+def serve(result: RunResult, host: str = "127.0.0.1", port: int = 8000, *, storage=None) -> None:
     from .reporting.web import create_app
 
-    create_app(initial=result).run(host=host, port=port, threaded=False)
+    create_app(initial=result, storage=storage).run(host=host, port=port, threaded=False)

@@ -4,29 +4,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CodeArena · {{ run.task if run else 'История запусков' }}</title>
 <style>{% include 'style.css' %}</style>
-<header><nav><strong><i>&lt;/&gt;</i> CodeArena</strong>
-{% if online %}
-<form action="/import" method="post" enctype="multipart/form-data">
-<input id="file" name="report" type="file" accept=".json,application/json" required onchange="this.form.requestSubmit()">
-<label for="file" class="button primary">↑ Загрузить JSON</label>
-</form>
-{% endif %}</nav></header>
+{% include "header.html" %}
 <main>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if upload_token %}
-<section class="upload"><h2>Запустить Python-файл</h2>
+<details class="manual" {% if manual %}open{% endif %}><summary>Быстрая проверка · один файл .py</summary>
 <p>Для доверенных файлов участников. Функция должна вернуть значение JSON. Лимит запуска — 3 секунды.</p>
-<form action="/execute" method="post" enctype="multipart/form-data">
+<form action="/execute{% if run_id %}?run={{ run_id }}{% if speed is not none %}&amp;speed={{ speed }}{% endif %}{% endif %}" method="post" enctype="multipart/form-data">
 <input type="hidden" name="token" value="{{ upload_token }}">
 <label>Файл решения <input name="solution" type="file" accept=".py" required></label>
-<label>Имя функции <input name="entrypoint" value="solve" required></label>
-<label>Позиционные аргументы (JSON) <input name="args" value="[[3, 1, 2]]" required></label>
-<label>Именованные аргументы (JSON) <input name="kwargs" value="{}" required></label>
+<label>Имя функции <input name="entrypoint" value="{{ fields.get('entrypoint','solve') }}" required></label>
+<label>Позиционные аргументы (JSON) <input name="args" value="{{ fields.get('args','[[3, 1, 2]]') }}" required></label>
+<label>Именованные аргументы (JSON) <input name="kwargs" value="{{ fields.get('kwargs','{}') }}" required></label>
 <button>Запустить</button></form>
 {% if execution %}<h3>{{ execution.solution_id }} · {{ execution.status.value }}</h3>
 {% if execution.error %}<pre>{{ execution.error }}</pre>{% else %}<pre>{{ execution.output|tojson }}</pre>{% endif %}
 {% if execution.stdout %}<h4>Вывод программы</h4><pre>{{ execution.stdout }}</pre>{% endif %}
-{% endif %}</section>
+{% endif %}</details>
 {% endif %}
 {% if online and (history or initial) %}
 <form class="history">
@@ -39,9 +33,10 @@
 {% endif %}
 {% if not run %}
 <section class="empty"><i>&lt;/&gt;</i><h1>Первый эксперимент</h1>
-<p>Загрузите JSON из CodeArena или запустите соревнование в этом проекте и обновите страницу.</p>
-<code>python examples/sorting_contest.py</code>
-<p>Результаты из .arena/history.db появятся здесь автоматически при открытии страницы.</p></section>
+{% if upload_token %}<p>Добавьте эталон и решения на Python или загрузите готовый отчёт JSON.</p>
+<a class="button primary" href="/new">Новый эксперимент</a>
+{% else %}<p>Загрузите отчёт JSON или выполните локальный пример.</p><code>python examples/sorting_contest.py</code>{% endif %}
+</section>
 {% else %}
 <div class="row"><div><h1>{{ run.task }}</h1>
 <span>{{ run.timestamp[:19]|replace('T',' ') }} · Seed {{ run.seed }} · Повторов {{ run.repeats }} · Лимит {{ run.timeout }} с</span></div>

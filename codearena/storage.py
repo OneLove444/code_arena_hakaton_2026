@@ -6,7 +6,7 @@ import json
 import math
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypedDict
 
 from pydantic import TypeAdapter
 
@@ -31,7 +31,22 @@ CREATE TABLE IF NOT EXISTS runs (
 """
 
 
-class Storage:
+class RunInfo(TypedDict):
+    id: int
+    task_name: str
+    timestamp: str
+    seed: int
+
+
+class RunStorage(Protocol):
+    """Run IDs are positive. History is newest first, limit=-1 returns all runs."""
+
+    def save(self, result: RunResult) -> int: ...
+    def load(self, run_id: int) -> RunResult: ...
+    def list_runs(self, task: str | None = None, limit: int = 20) -> list[RunInfo]: ...
+
+
+class SQLiteStorage:
     def __init__(self, path: str | Path = ".arena/history.db") -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +82,7 @@ class Storage:
             conn.commit()
             return int(cur.lastrowid)
 
-    def list_runs(self, task: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+    def list_runs(self, task: str | None = None, limit: int = 20) -> list[RunInfo]:
         sql = "SELECT id, task_name, timestamp, seed FROM runs"
         params: tuple = ()
         if task:
@@ -77,7 +92,7 @@ class Storage:
         params = params + (limit,)
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [dict(r) for r in rows]
+        return [RunInfo(**dict(r)) for r in rows]
 
     def load(self, run_id: int) -> RunResult:
         with self._connect() as conn:
@@ -90,6 +105,9 @@ class Storage:
         left = self.load(left_id)
         right = self.load(right_id)
         return diff_runs(left, right)
+
+
+Storage = SQLiteStorage
 
 
 def run_result_from_dict(data: dict[str, Any]) -> RunResult:

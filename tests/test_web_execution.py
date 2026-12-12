@@ -60,6 +60,15 @@ def test_bad_request(client):
 
 def test_local_opt_in(tmp_path, client):
     default = create_app(tmp_path / "default.db").test_client()
-    assert b'action="/execute"' not in default.get("/").data
+    assert b'action="/execute' not in default.get("/").data
     assert default.post("/execute").status_code == 403
     assert client.post("/execute", environ_base={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
+
+
+def test_same_policy_for_both_upload_modes(tmp_path, client):
+    readonly = create_app(tmp_path / "readonly.db").test_client()
+    assert b'href="/new"' not in readonly.get("/").data
+    assert readonly.get("/new").status_code == 403
+    assert readonly.post("/new").status_code == 403
+    assert client.get("/new", environ_base={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
+    assert client.post("/new", data={"token": "bad"}).status_code == 403

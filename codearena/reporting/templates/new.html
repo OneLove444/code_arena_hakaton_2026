@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Новый эксперимент · CodeArena</title>
+<style>{% include 'style.css' %}</style>
+{% include 'header.html' %}
+<main>
+<h1>Новый эксперимент</h1>
+<p>Запускайте только доверенный Python-код. Он выполняется локально с вашими правами.</p>
+{% if error %}<p role="alert">{{ error }} Выберите файлы повторно.</p>{% endif %}
+<form class="experiment" method="post" enctype="multipart/form-data">
+<input type="hidden" name="token" value="{{ token }}">
+<section>
+<h2>01 · Задача и эталон</h2>
+<label>Название задачи<input name="task" required maxlength="80" value="{{ form.get('task','sorting') }}"></label>
+<label>Эталонная функция
+<textarea name="source" rows="6" spellcheck="false">{{ form.get('source','def sorting(data: list[int]) -> list[int]:\n    return sorted(data)') }}</textarea></label>
+<label>Или загрузите эталон .py<input type="file" name="reference" accept=".py"></label>
+<small>Выбранный файл заменяет код редактора при запуске.</small>
+</section>
+<section>
+<h2>02 · Решения</h2>
+<label class="upload">Добавьте файлы .py<input type="file" name="solutions" multiple required accept=".py"></label>
+<ul id="names"></ul>
+<p>До 12 файлов. Дайте решениям разные имена и используйте сигнатуру эталона. Вспомогательные функции начинайте с подчёркивания.</p>
+<details><summary>Пример решения для сортировки</summary><pre>def my_sort(data: list[int]) -> list[int]:
+    return sorted(data)</pre></details>
+</section>
+<section class="config"><h2>03 · Параметры запуска</h2>
+<div class="fields">
+<label>Размеры входа<input name="sizes" required value="{{ form.get('sizes','80, 200, 500') }}"></label>
+{% for key,title,value,low,high,step in [('cases','Тестов на размер',3,1,100,1),('timeout','Таймаут, с',2,0.1,30,0.1),('repeats','Повторов',3,1,20,1),('seed','Seed',42,0,4294967295,1)] %}
+<label>{{ title }}<input type="number" required name="{{ key }}" value="{{ form.get(key,value) }}" min="{{ low }}" max="{{ high }}" step="{{ step }}"></label>
+{% endfor %}</div>
+<small>Граничные тесты добавляются отдельно. Общий лимит запуска 180 секунд.</small>
+<div class="row"><label>Время <output id="wt">{{ form.get('speed',70) }}%</output>
+<input type="range" min="0" max="100" name="speed" value="{{ form.get('speed',70) }}">
+Память <output id="wm">{{ 100-form.get('speed',70)|int }}%</output></label>
+<button>Запустить эксперимент →</button></div></section>
+</form>
+</main>
+<script>
+const form = document.querySelector('.experiment');
+form.elements.speed.oninput = event => {
+  document.querySelector('#wt').value = event.target.value + '%';
+  document.querySelector('#wm').value = (100-event.target.value) + '%';
+};
+form.elements.solutions.onchange = event => {
+  const names = document.querySelector('#names');
+  names.replaceChildren();
+  for (const file of event.target.files) {
+    const item = document.createElement('li');
+    item.textContent = file.name;
+    names.append(item);
+  }
+};
+form.onsubmit = () => {
+  const button = form.querySelector('button');
+  button.disabled = true;
+  button.textContent = 'Идёт проверка…';
+};
+</script>
+</html>

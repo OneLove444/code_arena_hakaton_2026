@@ -14,12 +14,13 @@ from ..common.models import RunConfig, TestCase
 from ..execution.upload import execute_file
 from ..ranking import TimeMetric, apply_ranking
 from ..registry import RunResult
-from ..storage import Storage, export_json, import_json
+from ..storage import RunStorage, Storage, export_json, import_json
+from .runner import run_files
 
 templates = Environment(
     loader=FileSystemLoader(Path(__file__).with_name("templates")), autoescape=True
 )
-colors = ["#5144de", "#008776", "#e0742d", "#3676c8", "#cb4872", "#73459e"]
+colors = ["#067762", "#c63b4d", "#e0742d", "#3676c8", "#cb4872", "#73459e"]
 
 
 def chart(run, metric):
@@ -63,24 +64,61 @@ def render_report(run: RunResult | None, **context) -> str:
     )
 
 
-def create_app(path=".arena/history.db", initial=None, *, trusted_uploads=False):
+def create_app(
+    path=".arena/history.db",
+    initial=None,
+    *,
+    storage: RunStorage | None = None,
+    trusted_uploads=False,
+):
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=8 * 1024 * 1024, TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"]
     )
-    storage = Storage(path)
-
+    if storage is None:
+        storage = Storage(path)
     upload_token = secrets.token_urlsafe(32)
 
     def can_execute():
         return trusted_uploads and request.remote_addr in ("127.0.0.1", "::1")
+
+    @app.before_request
+    def check_upload():
+        if request.endpoint not in ("experiment", "execute_upload"):
+            return
+        if not can_execute():
+            abort(403)
+        if request.method == "POST" and not secrets.compare_digest(
+            request.form.get("token", "").encode(), upload_token.encode()
+        ):
+            abort(403)
+
+    @app.after_request
+    def protect(response):
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.route("/new", methods=["GET", "POST"])
+    def experiment():
+        error = None
+        if request.method == "POST":
+            try:
+                result = run_files(request.form, request.files)
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                return redirect(f"/?run={storage.save(result)}", code=303)
+        return templates.get_template("new.html").render(
+            token=upload_token, error=error, form=request.form, online=True
+        ), 400 if error else 200
 
     def page(error=None, execution=None):
         history = storage.list_runs(limit=-1)
         current = 0 if initial or not history else history[0]["id"]
         try:
             run_id = int(request.args.get("run", current))
-            run = storage.load(run_id) if run_id else deepcopy(initial)
+            run = deepcopy(storage.load(run_id) if run_id else initial)
             speed = request.args.get("speed")
             if run and speed is not None:
                 weight = int(speed) / 100
@@ -109,6 +147,8 @@ def create_app(path=".arena/history.db", initial=None, *, trusted_uploads=False)
             error=error,
             upload_token=upload_token if can_execute() else None,
             execution=execution,
+            manual=request.endpoint == "execute_upload",
+            fields=request.form,
         )
 
     @app.get("/")
@@ -128,12 +168,6 @@ def create_app(path=".arena/history.db", initial=None, *, trusted_uploads=False)
 
     @app.post("/execute")
     def execute_upload():
-        if not can_execute():
-            abort(403)
-        if not secrets.compare_digest(
-            request.form.get("token", "").encode(), upload_token.encode()
-        ):
-            abort(403)
         file = request.files.get("solution")
         if file is None or not (file.filename or "").lower().endswith(".py"):
             return page("Выберите файл .py."), 400
