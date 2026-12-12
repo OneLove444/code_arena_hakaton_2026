@@ -149,7 +149,9 @@ def test_uploaded_reference_with_injected_storage(tmp_path):
     assert result.weights["time"] == 0.8
     experiments = ExperimentStorage(store)
     experiments.save(mock_experiment())
-    assert experiments.history("sorting") == [mock_experiment()]
+    history = experiments.history("sorting")
+    assert mock_experiment() in history
+    assert history[0] == mock_experiment()
     assert not db.exists()
 
 

@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, get_args, get_origin, get_type_hints
 
+from .core.solution import Solution
+from .core.task import Task
+
 
 # ---------------------------------------------------------------------------
 # Plugin metaclass - custom metrics and generators register themselves
@@ -233,23 +236,7 @@ def describe_signature(fn: Callable) -> str:
 # Domain objects
 # ---------------------------------------------------------------------------
 
-@dataclass
-class Task:
-    name: str
-    func: Callable
-    signature: inspect.Signature = field(init=False)
-    generator: Callable | None = None
-
-    def __post_init__(self) -> None:
-        self.signature = inspect.signature(self.func)
-
-
-@dataclass
-class Solution:
-    name: str
-    func: Callable
-    task_name: str
-
+# Task and Solution live in codearena.core; re-exported here for the public API.
 
 @dataclass
 class CounterExample:

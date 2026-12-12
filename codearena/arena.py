@@ -2,44 +2,60 @@
 
 from __future__ import annotations
 
-import importlib.util
 import inspect
+import math
 import multiprocessing as mp
-import sys
+import os
+import random
+import uuid
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
-from . import complexity as complexity_mod  # noqa: F401  (plugin side-effect free)
-from . import generator as generator_mod  # noqa: F401  registers generator plugins
-from . import ranking as ranking_mod  # noqa: F401  registers metric plugins
-from .complexity import estimate_complexity
+from . import complexity as complexity_mod  # noqa: F401
+from . import generator as generator_mod  # noqa: F401
+from . import ranking as ranking_mod  # noqa: F401
+from .analysis.adaptive import AdaptiveTesting
+from .analysis.benchmark import Benchmark
+from .analysis.complexity import ComplexityAnalyzer
+from .common.enums import Status
+from .common.models import CheckResult, Experiment, RunConfig, TestCase
+from .core.plugins import Checker, Reporter
+from .core.registry import Registry, _load_module
+from .core.schemas import Schema
+from .core.solution import Solution
+from .core.task import Task
 from .dashboard import render_console, save_html, serve as serve_html
-from .executor import Case, check_solutions_parallel
-from .generator import generate_cases, generate_payload_for_size
-from .profiler import hotspot_report, profile_solution
+from .execution.executor import ProcessExecutor
+from .generator import _normalize_generated
+from .profiler import hotspot_report
 from .ranking import apply_ranking, resolve_weights
-from .registry import (
-    CounterExample,
-    RunResult,
-    Solution,
-    SolutionResult,
-    Task,
-    signatures_compatible,
-)
-from .shrinker import shrink_counterexample
+from .registry import CounterExample, ProfilePoint, RunResult, SolutionResult
 from .storage import RunStorage, Storage
+from .testing.checker import CorrectnessChecker
+from .testing.generator import TestGenerator
+from .testing.properties import PropertyChecker
+from .testing.shrinker import Shrinker
+from .testing.strategies import PATTERNS
 
 
 class Arena:
     def __init__(
         self, storage_path: str | Path = ".arena/history.db", *, storage: RunStorage | None = None
     ) -> None:
-        self.tasks: dict[str, Task] = {}
-        self.solutions: dict[str, list[Solution]] = {}
+        self.registry = Registry()
         self._storage = storage
         self._storage_path = storage_path
         self.last_result: RunResult | None = None
+        self.last_experiment: Experiment | None = None
         self._custom_metrics: list = []
+        self._checkers: dict[str, Checker] = {}
+        self._reporters: dict[str, Reporter] = {}
+        self._named_generators: dict[str, Callable] = {}
+        self._named_metrics: dict[str, Callable] = {}
 
     @property
     def storage(self) -> RunStorage:
@@ -47,15 +63,37 @@ class Arena:
             self._storage = Storage(self._storage_path)
         return self._storage
 
+    @property
+    def tasks(self) -> dict[str, Task]:
+        return self.registry.tasks
+
+    @property
+    def solutions(self) -> dict[str, list[Solution]]:
+        return self.registry._solutions
+
     # ------------------------------------------------------------------
     # Registration
     # ------------------------------------------------------------------
 
-    def task(self, fn: Callable | None = None, *, name: str | None = None, generator: Callable | None = None):
+    def task(
+        self,
+        fn: Callable | None = None,
+        *,
+        name: str | None = None,
+        generator: Callable | None = None,
+        input_schema: Schema | None = None,
+        allow_mutation: bool = False,
+    ):
         def decorator(func: Callable) -> Callable:
             func._codearena_kind = "task"  # type: ignore[attr-defined]
             func._codearena_name = name or func.__name__  # type: ignore[attr-defined]
-            self.register_task(func, name=name, generator=generator)
+            self.register_task(
+                func,
+                name=name,
+                generator=generator,
+                input_schema=input_schema,
+                allow_mutation=allow_mutation,
+            )
             return func
 
         if fn is not None:
@@ -72,16 +110,43 @@ class Arena:
 
         return decorator
 
-    def generator(self, *, task: str):
-        """Attach a custom `(size, rng) -> args/kwargs` generator to a task."""
-
+    def property(self, *, task: str):
         def decorator(func: Callable) -> Callable:
-            if task not in self.tasks:
-                raise KeyError(f"unknown task {task!r}")
-            self.tasks[task].generator = func
+            spec = self.registry.get_task(task)
+            spec.properties.append(PropertyChecker().adapt(func))
             return func
 
         return decorator
+
+    def metric(self, *, name: str):
+        def decorator(func: Callable) -> Callable:
+            func._codearena_metric = name  # type: ignore[attr-defined]
+            self._named_metrics[name] = func
+            return func
+
+        return decorator
+
+    def generator(self, *, task: str | None = None, name: str | None = None):
+        """Attach a `(size, rng) -> payload` generator to a task, or register a named one."""
+
+        def decorator(func: Callable) -> Callable:
+            if name:
+                self._named_generators[name] = func
+            if task:
+                if task not in self.tasks:
+                    raise KeyError(f"unknown task {task!r}")
+                self.tasks[task].generator = func
+            if task is None and name is None:
+                raise TypeError("generator() requires task= or name=")
+            return func
+
+        return decorator
+
+    def register_checker(self, name: str, checker: Checker) -> None:
+        self._checkers[name] = checker
+
+    def register_reporter(self, name: str, reporter: Reporter) -> None:
+        self._reporters[name] = reporter
 
     def register_task(
         self,
@@ -89,12 +154,20 @@ class Arena:
         *,
         name: str | None = None,
         generator: Callable | None = None,
+        input_schema: Schema | None = None,
+        allow_mutation: bool = False,
+        properties: list | None = None,
     ) -> Task:
         task_name = name or getattr(func, "_codearena_name", None) or func.__name__
-        item = Task(name=task_name, func=func, generator=generator)
-        self.tasks[task_name] = item
-        self.solutions.setdefault(task_name, [])
-        return item
+        item = Task(
+            name=task_name,
+            reference=func,
+            generator=generator,
+            input_schema=input_schema,
+            allow_mutation=allow_mutation,
+            properties=list(properties or []),
+        )
+        return self.registry.register_task(item)
 
     def register_solution(
         self,
@@ -103,17 +176,8 @@ class Arena:
         *,
         name: str | None = None,
     ) -> Solution:
-        if task_name not in self.tasks:
-            raise KeyError(f"unknown task {task_name!r}; register the task first")
-        ok, reason = signatures_compatible(self.tasks[task_name].func, func)
-        if not ok:
-            raise TypeError(reason)
         sol_name = name or getattr(func, "_codearena_name", None) or func.__name__
-        item = Solution(name=sol_name, func=func, task_name=task_name)
-        bucket = self.solutions.setdefault(task_name, [])
-        bucket[:] = [s for s in bucket if s.name != sol_name]
-        bucket.append(item)
-        return item
+        return self.registry.register_solution(Solution(id=sol_name, task=task_name, function=func))
 
     def add_metric(self, metric) -> None:
         self._custom_metrics.append(metric)
@@ -152,7 +216,14 @@ class Arena:
         n = 0
         for name, task in other.tasks.items():
             if name not in self.tasks:
-                self.register_task(task.func, name=name, generator=task.generator)
+                self.register_task(
+                    task.func,
+                    name=name,
+                    generator=task.generator,
+                    input_schema=task.input_schema,
+                    allow_mutation=task.allow_mutation,
+                    properties=list(task.properties),
+                )
                 n += 1
         for task_name, sols in other.solutions.items():
             if task_name not in self.tasks:
@@ -171,7 +242,7 @@ class Arena:
     def run(
         self,
         task: str | None = None,
-        sizes: list[int] | None = None,
+        sizes: Sequence[int] | None = None,
         timeout: float = 5.0,
         repeats: int = 3,
         seed: int = 42,
@@ -181,117 +252,121 @@ class Arena:
         store: bool = True,
         verbose: bool = True,
         profile_hotspots: bool = False,
+        tests: int | None = None,
+        adaptive: bool = False,
+        memory_limit: int | None = None,
     ) -> RunResult:
         if hasattr(mp, "freeze_support"):
             mp.freeze_support()
         task_name = task or _single_key(self.tasks, "task")
-        if task_name not in self.tasks:
-            raise KeyError(f"unknown task {task_name!r}")
-        sizes = sizes or [100, 1000, 10000]
-        spec = self.tasks[task_name]
-        solutions = list(self.solutions.get(task_name, []))
+        spec = self.registry.get_task(task_name)
+        solutions = self.registry.solutions(task_name)
         if not solutions:
             raise RuntimeError(f"no solutions registered for {task_name!r}")
+
+        sizes = list(sizes or [100, 1000, 10000])
+        if tests is not None:
+            cases_per_size = max(1, tests // max(len(sizes), 1))
+        config = RunConfig(
+            tests=cases_per_size * len(sizes),
+            sizes=tuple(sizes),
+            timeout=timeout,
+            repeats=repeats,
+            adaptive=adaptive,
+            seed=seed,
+            memory_limit=memory_limit,
+        )
 
         if verbose:
             print(f"[arena] task={task_name} solutions={len(solutions)} sizes={sizes} seed={seed}")
             print("[arena] generating tests…")
 
-        cases = generate_cases(
-            spec,
-            sizes=sizes,
-            seed=seed,
-            cases_per_size=cases_per_size,
-            include_edges=True,
-        )
+        cases = _build_cases(spec, sizes, seed=seed, cases_per_size=cases_per_size)
         if verbose:
             print(f"[arena] {len(cases)} cases; checking correctness in isolated processes…")
 
-        jobs = [(sol.name, sol.func, cases) for sol in solutions]
-        checks = check_solutions_parallel(jobs, timeout=timeout, max_workers=workers)
-        check_by_name = {c.name: c for c in checks}
+        ref_by_id = _run_reference(spec, cases, config)
+        pool_workers = workers or min(len(solutions), os.cpu_count() or 2)
+        evaluations: dict[str, _SolutionEval] = {}
+        with ThreadPoolExecutor(max_workers=max(pool_workers, 1)) as pool:
+            futures = {
+                pool.submit(_evaluate_solution, sol, spec, cases, ref_by_id, config): sol.id
+                for sol in solutions
+            }
+            for fut in as_completed(futures):
+                sol_id = futures[fut]
+                evaluations[sol_id] = fut.result()
+                if verbose:
+                    ev = evaluations[sol_id]
+                    passed = sum(1 for c in ev.checks if c.status == Status.SUCCESS)
+                    print(f"[arena] {sol_id}: {passed}/{len(ev.checks)}"
+                          + (" ok" if ev.eligible else " FAIL"))
+                    if ev.counterexample_text:
+                        print(ev.counterexample_text)
 
-        results: list[SolutionResult] = []
-        payloads = [
-            (n, *generate_payload_for_size(spec, n, seed=seed + 1))
-            for n in sizes
-        ]
+        experiment = Experiment(
+            id=uuid.uuid4().hex[:12],
+            task=task_name,
+            config=config,
+            cases=cases,
+            checks=[check for sol in solutions for check in evaluations[sol.id].checks],
+            counterexamples={
+                sol.id: evaluations[sol.id].counterexample
+                for sol in solutions
+                if evaluations[sol.id].counterexample is not None
+            },
+        )
 
         for sol in solutions:
-            check = check_by_name[sol.name]
-            failure = check.first_failure
-            eligible = failure is None and not check.timeout
-            item = SolutionResult(
-                name=sol.name,
-                passed=check.passed,
-                total=check.total,
-                timeout=check.timeout,
-                crashed=check.crashed,
-                eligible=eligible,
-            )
-            if failure is not None:
-                case, exec_res = failure.case, failure.result
-                item.error = exec_res.error
-                if verbose:
-                    print(f"[arena] {sol.name}: FAIL {check.passed}/{check.total}")
-                if check.timeout:
-                    item.counterexample = CounterExample(
-                        args=case.args,
-                        kwargs=case.kwargs,
-                        expected=case.expected,
-                        actual=exec_res.value,
-                        error=exec_res.error or "timeout",
-                        original_size=case.size,
-                        minimized=False,
-                    )
-                else:
-                    item.counterexample = shrink_counterexample(
-                        solution=sol.func,
-                        reference=spec.func,
-                        args=case.args,
-                        kwargs=case.kwargs,
-                        expected=case.expected,
-                        actual=exec_res.value,
-                        error=exec_res.error,
-                        original_size=case.size,
-                        timeout=min(timeout, 2.0),
-                    )
-                if verbose and item.counterexample:
-                    print(item.counterexample.format())
-            elif verbose:
-                print(f"[arena] {sol.name}: {check.passed}/{check.total} ok")
+            ev = evaluations[sol.id]
+            if not ev.eligible:
+                continue
+            if verbose:
+                print(f"[arena] profiling {sol.id}…")
+            profile_cases = _build_cases(spec, sizes, seed=seed + 17, cases_per_size=1)
+            profile_cases = [replace(case, category="benchmark") for case in profile_cases]
+            samples = []
+            pairs = []
+            for case in profile_cases:
+                bench = Benchmark().run(sol, deepcopy(case), config)
+                peak = bench.peak_memory
+                if peak is not None and type(peak) is not int:
+                    peak = int(round(peak)) if math.isfinite(peak) else None
+                    bench = replace(bench, peak_memory=0 if peak is None else peak)
+                experiment.benchmarks.append(bench)
+                samples.append(bench)
+                pairs.append((case, bench))
+            valid = [b for b in samples if math.isfinite(b.median_time)]
+            if len(valid) >= 2:
+                experiment.estimates.append(ComplexityAnalyzer().estimate(valid))
+            if adaptive and pairs:
+                selected = AdaptiveTesting().select(pairs, 1)
+                if selected:
+                    experiment.worst_cases[sol.id] = selected[0]
+            if profile_hotspots and profile_cases:
+                case = profile_cases[0]
+                try:
+                    ev.hotspots = hotspot_report(sol.func, case.args, case.kwargs)
+                except Exception as exc:
+                    ev.hotspots = repr(exc)
 
-            if eligible:
-                if verbose:
-                    print(f"[arena] profiling {sol.name}…")
-                item.profile = profile_solution(
-                    sol.func,
-                    payloads,
-                    timeout=timeout,
-                    repeats=repeats,
-                )
-                label, scores = estimate_complexity(item.profile)
-                item.complexity = label
-                item.complexity_scores = scores
-                if profile_hotspots and sizes:
-                    size, args, kwargs = payloads[0]
-                    try:
-                        item.hotspots = hotspot_report(sol.func, args, kwargs)
-                    except Exception as exc:
-                        item.hotspots = repr(exc)
-            results.append(item)
-
-        run = RunResult(
-            task=task_name,
-            sizes=list(sizes),
-            seed=seed,
-            timeout=timeout,
-            repeats=repeats,
-            solutions=results,
+        run = _experiment_to_run(
+            experiment,
+            solutions,
+            evaluations,
             weights=resolve_weights(weights),
+            extra_metrics=self._custom_metrics,
         )
-        apply_ranking(run, run.weights, extra_metrics=self._custom_metrics)
+        self.last_experiment = experiment
         self.last_result = run
+        try:
+            from .reporting.adapter import schema as experiment_schema
+
+            run.extra["experiment"] = experiment_schema.dump_python(
+                experiment, mode="json", fallback=repr
+            )
+        except Exception as exc:
+            run.extra["experiment_error"] = repr(exc)
         if store:
             run_id = self.storage.save(run)
             run.extra["run_id"] = run_id
@@ -301,25 +376,61 @@ class Arena:
 
     def report(
         self,
-        result: RunResult | None = None,
+        result: RunResult | str | None = None,
         *,
         html: bool = True,
         path: str | Path | None = None,
         serve: bool = False,
         port: int = 8000,
-    ) -> Path | None:
+        format: str | None = None,
+    ) -> Path | str | None:
+        if isinstance(result, str) and format is None:
+            format = result
+            result = None
+        if format == "json":
+            from .reporting.dashboard import JsonReporter
+
+            experiment = self.last_experiment
+            if experiment is None:
+                raise RuntimeError("nothing to report; call run() first")
+            return JsonReporter().render(experiment)
         result = result or self.last_result
         if result is None:
             raise RuntimeError("nothing to report; call run() first")
         print()
         print(render_console(result))
         html_path = None
-        if html:
+        if html or format == "html":
             html_path = save_html(result, path)
             print(f"HTML-отчёт: {html_path.resolve()}")
         if serve:
             serve_html(result, port=port, storage=self.storage)
         return html_path
+
+
+class _SolutionEval:
+    __slots__ = (
+        "checks",
+        "eligible",
+        "timeout",
+        "crashed",
+        "counterexample",
+        "counterexample_text",
+        "error",
+        "hotspots",
+        "cx",
+    )
+
+    def __init__(self) -> None:
+        self.checks: list[CheckResult] = []
+        self.eligible = False
+        self.timeout = False
+        self.crashed = False
+        self.counterexample: TestCase | None = None
+        self.counterexample_text: str | None = None
+        self.error: str | None = None
+        self.hotspots: str | None = None
+        self.cx: CounterExample | None = None
 
 
 def _single_key(mapping: dict, kind: str) -> str:
@@ -328,12 +439,251 @@ def _single_key(mapping: dict, kind: str) -> str:
     return next(iter(mapping))
 
 
-def _load_module(file: Path):
-    name = f"codearena_disc_{file.stem}_{abs(hash(file.resolve())) % 10**8}"
-    spec = importlib.util.spec_from_file_location(name, file)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot import {file}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+def _build_cases(spec: Task, sizes: list[int], *, seed: int, cases_per_size: int) -> list[TestCase]:
+    if spec.generator is not None:
+        rng = random.Random(seed)
+        cases: list[TestCase] = []
+        for size in sizes:
+            for index in range(cases_per_size):
+                args, kwargs = _normalize_generated(spec.generator(size, rng))
+                cases.append(
+                    TestCase(
+                        id=f"{spec.name}:{seed}:{len(cases)}",
+                        args=args,
+                        kwargs=kwargs,
+                        category="random",
+                        size=size,
+                        seed=seed + index,
+                    )
+                )
+        return cases
+    generator = TestGenerator(spec, seed=seed)
+    cases = [generator.generate(size) for size in sizes for _ in range(cases_per_size)]
+    # Cover every pattern at least once so bugs like dropped duplicates are visible.
+    seen = {case.category for case in cases}
+    small = min(sizes) if sizes else 1
+    for _ in PATTERNS:
+        if seen.issuperset(PATTERNS):
+            break
+        extra = generator.generate(small)
+        if extra.category not in seen:
+            cases.append(extra)
+            seen.add(extra.category)
+    return cases
+
+
+def _isolated(case: TestCase) -> TestCase:
+    """Independent copy so the reference cannot mutate inputs seen by solutions."""
+    return deepcopy(case)
+
+
+def _run_reference(spec: Task, cases: list[TestCase], config: RunConfig) -> dict[str, object]:
+    if spec.reference is None:
+        return {}
+    ref = Solution(id=f"{spec.name}__reference", task=spec.name, function=spec.reference)
+    results = {}
+    with ProcessExecutor().session(ref) as session:
+        for case in cases:
+            results[case.id] = session.execute(_isolated(case), config, allow_mutation=True)
+    return results
+
+
+def _evaluate_solution(
+    sol: Solution,
+    spec: Task,
+    cases: list[TestCase],
+    ref_by_id: dict,
+    config: RunConfig,
+) -> _SolutionEval:
+    checker = CorrectnessChecker(spec)
+    ev = _SolutionEval()
+    first_failure: CheckResult | None = None
+    first_case: TestCase | None = None
+    with ProcessExecutor().session(sol) as session:
+        for case in cases:
+            result = session.execute(_isolated(case), config, allow_mutation=spec.allow_mutation)
+            reference = ref_by_id.get(case.id)
+            try:
+                check = checker.check(case, result, reference)
+            except ValueError:
+                # Invalid/failed reference: skip the case, do not penalize the solution.
+                continue
+            ev.checks.append(check)
+            if check.status == Status.TIME_LIMIT_EXCEEDED:
+                ev.timeout = True
+            if check.status == Status.RUNTIME_ERROR:
+                ev.crashed = True
+            if check.status != Status.SUCCESS and first_failure is None:
+                first_failure = check
+                first_case = case
+                ev.error = check.reason or result.error
+                if check.status == Status.TIME_LIMIT_EXCEEDED:
+                    for leftover in cases[len(ev.checks) :]:
+                        skipped = replace(
+                            result,
+                            test_id=leftover.id,
+                            status=Status.TIME_LIMIT_EXCEEDED,
+                            error="skipped after timeout",
+                            output=None,
+                        )
+                        ev.checks.append(
+                            CheckResult(skipped, Status.TIME_LIMIT_EXCEEDED, None, "skipped after timeout")
+                        )
+                    break
+
+    ev.eligible = bool(ev.checks) and all(c.status == Status.SUCCESS for c in ev.checks)
+    if first_failure is not None and first_case is not None:
+        ev.counterexample, ev.cx = _shrink_failure(
+            sol, spec, first_case, first_failure, ref_by_id, config, checker
+        )
+        if ev.cx is not None:
+            ev.counterexample_text = ev.cx.format()
+    return ev
+
+
+def _shrink_failure(
+    sol: Solution,
+    spec: Task,
+    case: TestCase,
+    failure: CheckResult,
+    ref_by_id: dict,
+    config: RunConfig,
+    checker: CorrectnessChecker,
+) -> tuple[TestCase, CounterExample]:
+    wanted = failure.status
+    if wanted == Status.TIME_LIMIT_EXCEEDED:
+        cx = CounterExample(
+            args=case.args,
+            kwargs=case.kwargs,
+            expected=failure.expected,
+            actual=failure.execution.output,
+            error=failure.reason or failure.execution.error or "timeout",
+            original_size=case.size,
+            minimized=False,
+        )
+        return case, cx
+
+    ref = (
+        Solution(id=f"{spec.name}__reference", task=spec.name, function=spec.reference)
+        if spec.reference
+        else None
+    )
+    shrink_config = RunConfig(
+        tests=config.tests,
+        sizes=config.sizes,
+        timeout=min(config.timeout, 2.0),
+        repeats=1,
+        adaptive=False,
+        seed=config.seed,
+        memory_limit=config.memory_limit,
+    )
+    executor = ProcessExecutor()
+    with executor.session(sol) as sol_session:
+        ref_session = executor.session(ref) if ref is not None else None
+        try:
+
+            def fails(candidate: TestCase) -> bool:
+                try:
+                    reference = None
+                    if ref_session is not None:
+                        reference = ref_session.execute(
+                            _isolated(candidate), shrink_config, allow_mutation=True
+                        )
+                        if reference.status != Status.SUCCESS:
+                            return False
+                    actual = sol_session.execute(
+                        _isolated(candidate), shrink_config, allow_mutation=spec.allow_mutation
+                    )
+                    check = checker.check(candidate, actual, reference)
+                except ValueError:
+                    return False
+                return check.status == wanted
+
+            shrunk = Shrinker(max_attempts=40).shrink(case, fails)
+            reference = None
+            if ref_session is not None:
+                reference = ref_session.execute(
+                    _isolated(shrunk), shrink_config, allow_mutation=True
+                )
+            actual = sol_session.execute(
+                _isolated(shrunk), shrink_config, allow_mutation=spec.allow_mutation
+            )
+        finally:
+            if ref_session is not None:
+                ref_session.close()
+    try:
+        check = checker.check(shrunk, actual, reference)
+    except ValueError:
+        check = failure
+    minimized = (shrunk.args, shrunk.kwargs) != (case.args, case.kwargs) or shrunk.size != case.size
+    cx = CounterExample(
+        args=shrunk.args,
+        kwargs=shrunk.kwargs,
+        expected=check.expected,
+        actual=actual.output,
+        error=check.reason or actual.error,
+        original_size=case.size,
+        minimized=minimized,
+    )
+    return shrunk, cx
+
+
+def _experiment_to_run(
+    experiment: Experiment,
+    solutions: list[Solution],
+    evaluations: dict[str, _SolutionEval],
+    *,
+    weights: dict[str, float],
+    extra_metrics: list | None,
+) -> RunResult:
+    benches = {}
+    for bench in experiment.benchmarks:
+        benches.setdefault(bench.solution_id, []).append(bench)
+    estimates = {item.solution_id: item for item in experiment.estimates}
+    rows: list[SolutionResult] = []
+    for sol in solutions:
+        ev = evaluations[sol.id]
+        passed = sum(1 for c in ev.checks if c.status == Status.SUCCESS)
+        profile = []
+        for bench in benches.get(sol.id, []):
+            if not math.isfinite(bench.median_time):
+                continue
+            peak = bench.peak_memory
+            if peak is None:
+                continue
+            profile.append(
+                ProfilePoint(
+                    size=bench.size,
+                    time_ms=bench.median_time * 1000.0,
+                    memory_kb=(int(peak) if peak else 0) / 1024.0,
+                )
+            )
+        estimate = estimates.get(sol.id)
+        eligible = ev.eligible and bool(profile)
+        rows.append(
+            SolutionResult(
+                name=sol.id,
+                passed=passed,
+                total=len(ev.checks),
+                timeout=ev.timeout,
+                crashed=ev.crashed,
+                error=ev.error,
+                counterexample=ev.cx,
+                profile=profile,
+                complexity=None if estimate is None else estimate.model,
+                complexity_scores={} if estimate is None else {estimate.model: estimate.error},
+                eligible=eligible,
+                hotspots=ev.hotspots,
+            )
+        )
+    run = RunResult(
+        task=experiment.task,
+        sizes=list(experiment.config.sizes),
+        seed=experiment.config.seed,
+        timeout=experiment.config.timeout,
+        repeats=experiment.config.repeats,
+        solutions=rows,
+        weights=weights,
+    )
+    apply_ranking(run, run.weights, extra_metrics=extra_metrics)
+    return run

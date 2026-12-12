@@ -75,3 +75,118 @@ def test_discover(tmp_path):
     assert found >= 1
     names = [s.name for s in arena.solutions["sorting"]]
     assert "insertion_sort" in names
+
+
+def _inplace_ref(data: list[int]) -> list[int]:
+    data.sort()
+    return data
+
+
+def _identity(data: list[int]) -> list[int]:
+    return data
+
+
+def _mutates(data: list[int]) -> list[int]:
+    data.sort()
+    return data
+
+
+def _reversed_gen(size, rng):
+    return list(range(size, 0, -1))
+
+
+def test_reference_does_not_mutate_solution_input(tmp_path):
+    arena = Arena(storage_path=tmp_path / "h.db")
+    arena.register_task(_inplace_ref, name="sorting", allow_mutation=False)
+    arena.generator(task="sorting")(_reversed_gen)
+    arena.register_solution(_identity, "sorting", name="identity")
+    result = arena.run(
+        task="sorting",
+        sizes=[5],
+        timeout=2.0,
+        repeats=1,
+        cases_per_size=1,
+        seed=1,
+        store=False,
+        verbose=False,
+    )
+    by = {s.name: s for s in result.solutions}
+    assert not by["identity"].eligible
+    assert by["identity"].counterexample is not None
+    expected = by["identity"].counterexample.expected
+    actual = by["identity"].counterexample.actual
+    assert expected != actual
+
+
+def test_allow_mutation_is_passed_to_executor(tmp_path):
+    forbidden = Arena(storage_path=tmp_path / "a.db")
+    forbidden.register_task(_ref, name="sorting", allow_mutation=False)
+    forbidden.generator(task="sorting")(_reversed_gen)
+    forbidden.register_solution(_mutates, "sorting", name="inplace")
+    blocked = forbidden.run(
+        task="sorting",
+        sizes=[6],
+        timeout=2.0,
+        repeats=1,
+        cases_per_size=1,
+        seed=2,
+        store=False,
+        verbose=False,
+    )
+    assert not blocked.solutions[0].eligible
+
+    allowed = Arena(storage_path=tmp_path / "b.db")
+    allowed.register_task(_ref, name="sorting", allow_mutation=True)
+    allowed.generator(task="sorting")(_reversed_gen)
+    allowed.register_solution(_mutates, "sorting", name="inplace")
+    passed = allowed.run(
+        task="sorting",
+        sizes=[6],
+        timeout=2.0,
+        repeats=1,
+        cases_per_size=1,
+        seed=2,
+        store=False,
+        verbose=False,
+    )
+    assert passed.solutions[0].eligible
+
+
+def test_run_builds_experiment_with_case_metadata(tmp_path):
+    from codearena.common.models import Experiment
+    from codearena.core.arena import Arena as CoreArena
+    from codearena.core.schemas import Array, Integer
+
+    assert CoreArena is Arena
+    assert Integer(0, 4).validate(2)
+    assert not Integer(0, 4).validate(9)
+    assert Array(Integer(0, 2), 1, 3).validate([0, 1])
+    assert not Array(Integer(0, 2), 1, 3).validate([])
+
+    arena = Arena(storage_path=tmp_path / "h.db")
+    arena.register_task(_ref, name="sorting")
+    arena.register_solution(_fast, "sorting", name="fast")
+    result = arena.run(
+        task="sorting",
+        sizes=[8, 16],
+        timeout=2.0,
+        repeats=1,
+        cases_per_size=2,
+        seed=4,
+        store=False,
+        verbose=False,
+        adaptive=True,
+    )
+    experiment = arena.last_experiment
+    assert isinstance(experiment, Experiment)
+    assert experiment.task == "sorting"
+    assert experiment.cases
+    assert experiment.checks
+    assert experiment.benchmarks
+    for case in experiment.cases:
+        assert case.id
+        assert case.category
+        assert case.size >= 0
+        assert isinstance(case.seed, int)
+    assert "experiment" in result.extra
+    assert result.extra["experiment"]["task"] == "sorting"
