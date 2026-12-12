@@ -8,3 +8,7 @@ class RegistrationError(ArenaError):
 
 class ExecutionError(ArenaError):
     """Worker infrastructure failure. Solution failures use Status."""
+
+
+class InvalidReferenceError(ArenaError):
+    """The reference failed; the contest result is not valid."""

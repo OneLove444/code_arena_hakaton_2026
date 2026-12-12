@@ -23,6 +23,7 @@ from .analysis.adaptive import AdaptiveTesting
 from .analysis.benchmark import Benchmark
 from .analysis.complexity import ComplexityAnalyzer
 from .common.enums import Status
+from .common.exceptions import InvalidReferenceError
 from .common.models import CheckResult, ExecutionResult, Experiment, RunConfig, TestCase
 from .core.plugins import Checker, Reporter
 from .core.registry import Registry, _load_module
@@ -291,6 +292,11 @@ class Arena:
             print(f"[arena] {len(cases)} cases; checking correctness in isolated processes…")
 
         ref_by_id = _run_reference(spec, cases, config)
+        problem = _invalid_reference_message(spec, cases, ref_by_id)
+        if problem:
+            if verbose:
+                print(f"[arena] {problem}")
+            raise InvalidReferenceError(problem)
         pool_workers = workers or min(len(solutions), os.cpu_count() or 2)
         evaluations: dict[str, _SolutionEval] = {}
         with ThreadPoolExecutor(max_workers=max(pool_workers, 1)) as pool:
@@ -520,7 +526,7 @@ def _isolated(case: TestCase) -> TestCase:
     return deepcopy(case)
 
 
-def _run_reference(spec: Task, cases: list[TestCase], config: RunConfig) -> dict[str, object]:
+def _run_reference(spec: Task, cases: list[TestCase], config: RunConfig) -> dict[str, ExecutionResult]:
     if spec.reference is None:
         return {}
     ref = Solution(id=f"{spec.name}__reference", task=spec.name, function=spec.reference)
@@ -529,6 +535,29 @@ def _run_reference(spec: Task, cases: list[TestCase], config: RunConfig) -> dict
         for case in cases:
             results[case.id] = session.execute(_isolated(case), config, allow_mutation=True)
     return results
+
+
+def _invalid_reference_message(
+    spec: Task, cases: list[TestCase], ref_by_id: dict[str, ExecutionResult]
+) -> str | None:
+    if spec.reference is None:
+        return None
+    for case in cases:
+        result = ref_by_id.get(case.id)
+        if result is None:
+            return (
+                f"Эталон не вернул результат для теста {case.id}. "
+                "Эксперимент некорректен, рейтинг не строится."
+            )
+        if result.status != Status.SUCCESS:
+            detail = result.error or result.status.value
+            return (
+                f"Эталон не выполнил тест {case.id} "
+                f"(размер {case.size}, категория {case.category}): "
+                f"{result.status.value}: {detail}. "
+                "Эксперимент некорректен, рейтинг не строится."
+            )
+    return None
 
 
 def _evaluate_solution(
@@ -555,9 +584,12 @@ def _evaluate_solution(
             reference = ref_by_id.get(case.id)
             try:
                 check = checker.check(case, result, reference)
-            except ValueError:
-                # Invalid/failed reference: skip the case, do not penalize the solution.
-                continue
+            except ValueError as exc:
+                # Checker refuses to score the solution; the whole contest is invalid.
+                raise InvalidReferenceError(
+                    f"Эталон некорректен на тесте {case.id}: {exc}. "
+                    "Эксперимент некорректен, рейтинг не строится."
+                ) from exc
             ev.checks.append(check)
             if check.status == Status.TIME_LIMIT_EXCEEDED:
                 ev.timeout = True
