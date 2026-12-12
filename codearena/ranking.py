@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from .common.enums import Status
 from .registry import MetricPlugin, PluginMeta, RunResult, SolutionResult
 
 
@@ -57,6 +58,26 @@ def resolve_weights(weights: dict[str, float] | str | None) -> dict[str, float]:
     return {k: max(v, 0.0) / total for k, v in weights.items()}
 
 
+def check_measurements(solution: SolutionResult) -> None:
+    if solution.eligible:
+        if (
+            solution.status not in (None, Status.SUCCESS)
+            or solution.error
+            or solution.timeout
+            or solution.crashed
+            or not 0 < solution.passed == solution.total
+        ):
+            solution.eligible = False
+        elif not solution.profile or any(
+            not (0 <= p.time_ms < math.inf and 0 <= p.memory_kb < math.inf)
+            for p in solution.profile
+        ):
+            solution.eligible = False
+            solution.error = "Нет полного замера времени и памяти"
+    if not solution.eligible:
+        solution.rank = solution.score = None
+
+
 def rank_solutions(
     solutions: list[SolutionResult],
     weights: dict[str, float] | str | None = None,
@@ -64,13 +85,9 @@ def rank_solutions(
 ) -> list[SolutionResult]:
     """Mutate and return solutions with rank/score. Ineligible stay unranked."""
     weights = resolve_weights(weights)
+    for solution in solutions:
+        check_measurements(solution)
     eligible = [s for s in solutions if s.eligible]
-    ineligible = [s for s in solutions if not s.eligible]
-
-    for s in ineligible:
-        s.rank = None
-        s.score = None
-
     if not eligible:
         return solutions
 

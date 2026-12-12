@@ -5,6 +5,7 @@ import secrets
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 
 from flask import Flask, Response, abort, redirect, request
 from jinja2 import Environment, FileSystemLoader
@@ -15,7 +16,10 @@ from ..execution.upload import execute_file
 from ..ranking import TimeMetric, apply_ranking
 from ..registry import RunResult
 from ..storage import RunStorage, Storage, export_json, import_json
+from .dashboard import explain_run
+from .pareto import frontier
 from .runner import execution_options, run_files
+from .views import checks_by_category, compare, experiment_of, filtered
 
 templates = Environment(
     loader=FileSystemLoader(Path(__file__).with_name("templates")), autoescape=True
@@ -23,7 +27,16 @@ templates = Environment(
 colors = ["#067762", "#c63b4d", "#e0742d", "#3676c8", "#cb4872", "#73459e"]
 
 
+_chart_lock = Lock()
+_execution_lock = Lock()
+
+
 def chart(run, metric):
+    with _chart_lock:
+        return _render_chart(run, metric)
+
+
+def _render_chart(run, metric):
     figure = Figure(figsize=(5, 2.45), dpi=150, layout="constrained")
     ax = figure.subplots()
     for i, solution in enumerate(run.solutions):
@@ -52,10 +65,19 @@ def number(value):
 
 
 def render_report(run: RunResult | None, **context) -> str:
+    experiment = experiment_of(run)
     ranked = [s for s in run.solutions if s.rank] if run else []
+    category = run.extra.get("category", "") if run else ""
+    categories = sorted({b.category for b in experiment.benchmarks}) if experiment else []
     return templates.get_template("report.html").render(
         run=run,
         ranked=ranked,
+        categories=categories,
+        category=category,
+        stats=checks_by_category(experiment),
+        worst=experiment.worst_cases if experiment else {},
+        pareto=sorted(frontier(run)) if run else [],
+        insights=explain_run(run) if run else [],
         chart=chart,
         colors=colors,
         time=TimeMetric().compute,
@@ -104,7 +126,8 @@ def create_app(
         error = None
         if request.method == "POST":
             try:
-                result = run_files(request.form, request.files)
+                with _execution_lock:
+                    result = run_files(request.form, request.files)
             except ValueError as exc:
                 error = str(exc)
             else:
@@ -119,6 +142,19 @@ def create_app(
         try:
             run_id = int(request.args.get("run", current))
             run = deepcopy(storage.load(run_id) if run_id else initial)
+            baseline = request.args.get("baseline", "")
+            comparison, notice = [], None
+            if run:
+                category = request.args.get("category", run.extra.get("category", ""))
+                if category or run.extra.get("category"):
+                    experiment = experiment_of(run)
+                    if not experiment or (
+                        category and category not in {b.category for b in experiment.benchmarks}
+                    ):
+                        abort(400)
+                    run = filtered(run, experiment, category)
+                if baseline:
+                    comparison, notice = compare(storage.load(int(baseline)), run, category)
             speed = request.args.get("speed")
             if run and speed is not None:
                 weight = int(speed) / 100
@@ -131,7 +167,11 @@ def create_app(
         if run and fmt:
             if fmt not in ("html", "json"):
                 abort(400)
-            body = render_report(run) if fmt == "html" else export_json(run)
+            body = (
+                render_report(run, baseline=baseline, comparison=comparison, notice=notice)
+                if fmt == "html"
+                else export_json(run)
+            )
             return Response(
                 body,
                 mimetype="text/html" if fmt == "html" else "application/json",
@@ -140,6 +180,9 @@ def create_app(
         return render_report(
             run,
             online=True,
+            baseline=baseline,
+            comparison=comparison,
+            notice=notice,
             history=history,
             initial=initial,
             run_id=run_id,
@@ -199,7 +242,8 @@ def create_app(
             config = RunConfig(timeout=timeout, **execution_options(request.form))
         except ValueError as exc:
             return page(str(exc)), 400
-        result = execute_file(source, entrypoint, case, config)
+        with _execution_lock:
+            result = execute_file(source, entrypoint, case, config)
         return page(execution=result)
 
     @app.errorhandler(413)

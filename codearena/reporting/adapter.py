@@ -1,4 +1,7 @@
+import json
+import math
 from collections import defaultdict
+from statistics import median
 
 from pydantic import TypeAdapter
 
@@ -10,35 +13,77 @@ from ..registry import CounterExample, ProfilePoint, RunResult, SolutionResult
 schema = TypeAdapter(Experiment)
 
 
-def as_run(experiment: Experiment) -> RunResult:
-    """Convert seconds and bytes into the dashboard's milliseconds and KiB."""
+def read_experiment(data: dict) -> Experiment:
+    """Restore missing non-finite measurements after a JSON round trip."""
+    for sample in data.get("benchmarks", []):
+        peak = sample["peak_memory"]
+        if isinstance(peak, float) and peak.is_integer():
+            sample["peak_memory"] = int(peak)
+    for collection, field in (("benchmarks", "median_time"), ("estimates", "error")):
+        for record in data.get(collection, []):
+            if record[field] is None:
+                record[field] = math.inf
+    return schema.validate_json(json.dumps(data), strict=True)
+
+
+def valid_sample(b):
+    return (
+        b.status == Status.SUCCESS
+        and b.repeats > 0
+        and 0 <= b.median_time < math.inf
+        and b.peak_memory >= 0
+    )
+
+
+def as_run(experiment: Experiment, category: str = "") -> RunResult:
+    """One row per solution. Use median time and peak bytes per input size."""
     checks = defaultdict(list)
     for check in experiment.checks:
         checks[check.execution.solution_id].append(check)
 
-    profiles = defaultdict(list)
+    profiles = defaultdict(lambda: defaultdict(list))
+    invalid = {}
+    required = {
+        (case.category, case.size)
+        for case in experiment.benchmark_cases
+        if not category or case.category == category
+    }
     for b in experiment.benchmarks:
-        profiles[b.solution_id, b.category].append(
-            ProfilePoint(b.size, b.median_time * 1000, b.peak_memory / 1024)
-        )
-    estimates = {(e.solution_id, e.category): e.model for e in experiment.estimates}
-    measured = {name for name, category in profiles}
-    for name in checks.keys() - measured:
-        profiles[name, ""] = []
-
-    categories = {category for _, category in profiles if category}
+        if not valid_sample(b):
+            invalid[b.solution_id] = b
+        if not category or b.category == category:
+            required.add((b.category, b.size))
+            if valid_sample(b):
+                profiles[b.solution_id][b.size].append(b)
     rows = []
-    for (name, category), points in profiles.items():
+    for name in dict.fromkeys([*checks, *profiles, *invalid]):
         failures = [c for c in checks[name] if c.status != Status.SUCCESS]
         total = len(checks[name])
-        label = f"{name} / {category}" if category and len(categories) > 1 else name
+        points = []
+        measured = set()
+        for size, samples in sorted(profiles[name].items()):
+            measured.update((b.category, size) for b in samples)
+            points.append(
+                ProfilePoint(
+                    size,
+                    median(b.median_time for b in samples) * 1000,
+                    max(b.peak_memory for b in samples) / 1024,
+                )
+            )
+        models = {
+            e.model
+            for e in experiment.estimates
+            if e.solution_id == name and (not category or e.category == category)
+        }
         row = SolutionResult(
-            label,
+            name,
             total - len(failures),
             total,
             profile=points,
-            complexity=estimates.get((name, category)),
-            eligible=bool(total and points and not failures),
+            complexity=next(iter(models)) if len(models) == 1 else None,
+            eligible=bool(
+                total and points and not failures and name not in invalid and measured == required
+            ),
         )
         if failures:
             case = experiment.counterexamples.get(name)
@@ -56,9 +101,12 @@ def as_run(experiment: Experiment) -> RunResult:
                 # only if the original payload is exactly the same.
                 if evidence is None and original == case:
                     evidence = failed
-                if (evidence is not None and evidence.execution.test_id == case.id
-                        and evidence.execution.solution_id == name
-                        and evidence.status == failed.status):
+                if (
+                    evidence is not None
+                    and evidence.execution.test_id == case.id
+                    and evidence.execution.solution_id == name
+                    and evidence.status == failed.status
+                ):
                     row.counterexample = CounterExample(
                         case.args,
                         case.kwargs,
@@ -66,10 +114,19 @@ def as_run(experiment: Experiment) -> RunResult:
                         evidence.execution.output,
                         evidence.execution.error,
                         original.size if original is not None else case.size,
-                        original is not None and (original.args, original.kwargs) != (case.args, case.kwargs),
+                        original is not None
+                        and (original.args, original.kwargs) != (case.args, case.kwargs),
                     )
+        elif name in invalid:
+            sample = invalid[name]
+            row.status = sample.status if sample.status != Status.SUCCESS else None
+            row.error = sample.error or "Не удалось измерить время и память"
+            row.timeout = row.status == Status.TIME_LIMIT_EXCEEDED
+            row.crashed = row.status == Status.RUNTIME_ERROR
         elif row.eligible:
             row.status = Status.SUCCESS
+        else:
+            row.error = "Недостаточно проверок или замеров для сравнения"
         rows.append(row)
     cfg = experiment.config
     run = RunResult(

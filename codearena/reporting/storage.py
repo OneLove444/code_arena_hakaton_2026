@@ -2,7 +2,7 @@ from pathlib import Path
 
 from ..common.models import Experiment
 from ..storage import RunStorage, Storage
-from .adapter import as_run, schema
+from .adapter import as_run, read_experiment
 
 
 class ExperimentStorage:
@@ -25,7 +25,7 @@ class ExperimentStorage:
         for info in self.store.list_runs(task, limit=-1):
             data = self.store.load(info["id"]).extra.get("experiment")
             if data:
-                yield schema.validate_python(data)
+                yield read_experiment(data)
 
 
 class SQLiteStorage(ExperimentStorage):

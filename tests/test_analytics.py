@@ -130,6 +130,7 @@ def test_uploaded_reference_with_injected_storage(tmp_path):
         speed="80",
         token=token,
         source="invalid source",
+        adaptive="on",
         candidate="def broken(data: list[int]): return []",
     )
     form["reference"] = (BytesIO(b"def ref(data: list[int]): return sorted(data)"), "ref.py")
@@ -140,6 +141,13 @@ def test_uploaded_reference_with_injected_storage(tmp_path):
     response = client.post("/new", data=form)
     assert response.status_code == 303, response.text
     result = store.load(1)
+    from codearena.reporting.views import experiment_of
+
+    saved = experiment_of(result)
+    assert saved.benchmark_cases
+    html = client.get("/?run=1&download=html").text
+    assert "Самые медленные входы" in html and "Оптимальны по Парето" in html
+    assert "sort_copy" in result.extra["experiment"]["worst_cases"]
     assert result.sizes == [10, 20] and result.seed == 23
     assert [(s.name, s.eligible) for s in result.solutions] == [
         ("sort_copy", True),
@@ -197,3 +205,66 @@ def test_inline_solution_limit(tmp_path):
     assert response.status_code == 400 and "до 12 решений суммарно" in response.text
     form["candidate"] = "def solve(data): pass\ndef solve(data): pass"
     assert "объявлена дважды" in client.post("/new", data=form).text
+
+
+def test_failed_measurement_cannot_win_memory_ranking(tmp_path):
+    from codearena.common.enums import Status
+    from codearena.demo import mock_experiment
+    from codearena.reporting.dashboard import JsonReporter
+    from codearena.reporting.pareto import frontier
+    from codearena.reporting.storage import ExperimentStorage
+
+    exp = mock_experiment()
+    failed = exp.benchmarks[0]
+    failed.status = Status.TIME_LIMIT_EXCEEDED
+    failed.median_time = float("inf")
+    failed.peak_memory = 0
+    failed.repeats = 0
+    raw = json.loads(JsonReporter().render(exp))
+    raw["benchmarks"][1]["peak_memory"] = float(raw["benchmarks"][1]["peak_memory"])
+    run = import_json(json.dumps(raw).encode())
+    db = Storage(tmp_path / "history.db")
+    loaded = db.load(db.save(import_json(export_json(run).encode())))
+    assert ExperimentStorage(db).load(exp.id).benchmarks[0].status == failed.status
+    apply_ranking(loaded, "memory")
+    row = next(s for s in loaded.solutions if s.name == failed.solution_id)
+    assert row.rank is None and row.timeout
+    assert row.name not in frontier(loaded)
+    assert loaded.solutions[0].name == "Bubble Sort"
+    legacy = apply_ranking(sample(), "memory")
+    assert next(s for s in legacy.solutions if s.name == "missing").rank is None
+
+
+def test_categories_and_comparison(tmp_path):
+    from dataclasses import replace
+
+    from codearena.demo import mock_experiment
+    from codearena.reporting.adapter import as_run
+
+    exp = mock_experiment()
+    exp.benchmark_cases = [
+        replace(exp.cases[0], category=c, size=1000, id=c) for c in ("random", "sorted")
+    ]
+    exp.benchmarks += [
+        replace(b, category="sorted", median_time=b.median_time * 2) for b in exp.benchmarks
+    ]
+    run = as_run(exp)
+    assert len(run.solutions) == 6
+    assert next(s for s in run.solutions if s.name == "Merge Sort").profile[0].time_ms == 6
+    store = Storage(tmp_path / "runs.db")
+    store.save(run)
+    exp.benchmarks[3].median_time *= 1.25
+    store.save(as_run(exp))
+    client = create_app(storage=store).test_client()
+    link = "/?run=2&category=sorted&baseline=1"
+    page = client.get(link).text
+    assert "+25.0%" in page and "Оптимальны по Парето" in page
+    assert "Проверки по категориям" in page
+    data = client.get(link + "&download=json").json
+    assert (
+        next(s for s in data["solutions"] if s["name"] == "Merge Sort")["profile"][0]["time_ms"]
+        == 10
+    )
+    exp.benchmark_cases[0].seed += 1
+    store.save(as_run(exp))
+    assert "Сравнение недоступно" in client.get("/?run=3&baseline=1").text

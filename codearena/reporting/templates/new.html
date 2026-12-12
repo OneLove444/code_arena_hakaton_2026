@@ -35,6 +35,7 @@
 <label>{{ title }}<input type="number" required name="{{ key }}" value="{{ form.get(key,value) }}" min="{{ low }}" max="{{ high }}" step="{{ step }}"></label>
 {% endfor %}</div>
 <label><input type="checkbox" name="allow_mutation" {% if form.get('allow_mutation') %}checked{% endif %}> Разрешить изменение аргументов</label>
+<label><input type="checkbox" name="adaptive" {% if form.get('adaptive') %}checked{% endif %}> Сохранить самый медленный вход для каждого решения</label>
 <label>Лимит памяти на Linux, МиБ (необязательно)<input type="number" min="1" name="memory_mib" value="{{ form.get('memory_mib','') }}"></label>
 <small>CodeArena создаёт входные данные автоматически и сравнивает ответы с эталоном. Граничные тесты добавляются отдельно. Общий лимит запуска 180 секунд.</small>
 <div class="row"><label>Время <output id="wt">{{ form.get('speed',70) }}%</output>

@@ -7,6 +7,7 @@ class RegressionDetector:
             previous.task != current.task
             or previous.config != current.config
             or previous.cases != current.cases
+            or previous.benchmark_cases != current.benchmark_cases
         ):
             raise ValueError("Разные задачи, параметры или тесты")
         baseline = {(b.solution_id, b.category, b.size, b.repeats): b for b in previous.benchmarks}
