@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import math
 
-import pytest
-
 from codearena.analysis.adaptive import AdaptiveTesting
 from codearena.analysis.benchmark import Benchmark
 from codearena.analysis.complexity import ComplexityAnalyzer
