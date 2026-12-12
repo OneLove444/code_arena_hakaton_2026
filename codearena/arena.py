@@ -320,16 +320,25 @@ class Arena:
                 for sol in solutions
                 if evaluations[sol.id].counterexample is not None
             },
+            counterexample_checks={
+                sol.id: evaluations[sol.id].counterexample_check
+                for sol in solutions
+                if evaluations[sol.id].counterexample_check is not None
+            },
         )
 
+        # Same benchmark payloads for all eligible solutions. Keep their true category.
+        profile_cases = (
+            _build_cases(spec, list(dict.fromkeys(sizes)), seed=seed + 17, cases_per_size=1, cover_patterns=False)
+            if any(ev.eligible for ev in evaluations.values()) else []
+        )
+        experiment.benchmark_cases = profile_cases
         for sol in solutions:
             ev = evaluations[sol.id]
             if not ev.eligible:
                 continue
             if verbose:
                 print(f"[arena] profiling {sol.id}…")
-            profile_cases = _build_cases(spec, sizes, seed=seed + 17, cases_per_size=1)
-            profile_cases = [replace(case, category="benchmark") for case in profile_cases]
             samples = []
             pairs = []
             for case in profile_cases:
@@ -437,6 +446,7 @@ class _SolutionEval:
         "timeout",
         "crashed",
         "counterexample",
+        "counterexample_check",
         "counterexample_text",
         "error",
         "hotspots",
@@ -449,6 +459,7 @@ class _SolutionEval:
         self.timeout = False
         self.crashed = False
         self.counterexample: TestCase | None = None
+        self.counterexample_check: CheckResult | None = None
         self.counterexample_text: str | None = None
         self.error: str | None = None
         self.hotspots: str | None = None
@@ -461,26 +472,36 @@ def _single_key(mapping: dict, kind: str) -> str:
     return next(iter(mapping))
 
 
-def _build_cases(spec: Task, sizes: list[int], *, seed: int, cases_per_size: int) -> list[TestCase]:
+def _build_cases(
+    spec: Task, sizes: list[int], *, seed: int, cases_per_size: int,
+    cover_patterns: bool = True,
+) -> list[TestCase]:
     if spec.generator is not None:
         rng = random.Random(seed)
         cases: list[TestCase] = []
         for size in sizes:
-            for index in range(cases_per_size):
-                args, kwargs = _normalize_generated(spec.generator(size, rng))
+            for _ in range(cases_per_size):
+                case_seed = rng.getrandbits(64)
+                args, kwargs = deepcopy(_normalize_generated(
+                    spec.generator(size, random.Random(case_seed))
+                ))
+                lengths = [len(v) for v in [*args, *kwargs.values()]
+                           if isinstance(v, (list, tuple, str, dict, bytes))]
                 cases.append(
                     TestCase(
                         id=f"{spec.name}:{seed}:{len(cases)}",
                         args=args,
                         kwargs=kwargs,
                         category="random",
-                        size=size,
-                        seed=seed + index,
+                        size=max(lengths, default=size),
+                        seed=case_seed,
                     )
                 )
         return cases
     generator = TestGenerator(spec, seed=seed)
     cases = [generator.generate(size) for size in sizes for _ in range(cases_per_size)]
+    if not cover_patterns:
+        return cases
     # Cover every pattern at least once so bugs like dropped duplicates are visible.
     seen = {case.category for case in cases}
     small = min(sizes) if sizes else 1
@@ -562,8 +583,8 @@ def _evaluate_solution(
 
     ev.eligible = bool(ev.checks) and all(c.status == Status.SUCCESS for c in ev.checks)
     if first_failure is not None and first_case is not None:
-        ev.counterexample, ev.cx = _shrink_failure(
-            sol, spec, first_case, first_failure, ref_by_id, config, checker
+        ev.counterexample, ev.cx, ev.counterexample_check = _shrink_failure(
+            sol, spec, first_case, first_failure, config, checker
         )
         if ev.cx is not None:
             ev.counterexample_text = ev.cx.format()
@@ -575,43 +596,39 @@ def _shrink_failure(
     spec: Task,
     case: TestCase,
     failure: CheckResult,
-    ref_by_id: dict,
     config: RunConfig,
     checker: CorrectnessChecker,
-) -> tuple[TestCase, CounterExample]:
+) -> tuple[TestCase, CounterExample, CheckResult]:
     wanted = failure.status
-    if wanted in (Status.TIME_LIMIT_EXCEEDED, Status.MEMORY_LIMIT_EXCEEDED, Status.NON_DETERMINISTIC):
+
+    def pack(candidate: TestCase, check: CheckResult):
+        minimized = (candidate.args, candidate.kwargs) != (case.args, case.kwargs)
         cx = CounterExample(
-            args=case.args,
-            kwargs=case.kwargs,
-            expected=failure.expected,
-            actual=failure.execution.output,
-            error=failure.reason or failure.execution.error or wanted.value,
-            original_size=case.size,
-            minimized=False,
+            args=deepcopy(candidate.args), kwargs=deepcopy(candidate.kwargs),
+            expected=check.expected, actual=check.execution.output,
+            error=check.execution.error or (check.reason if check.status != Status.WRONG_ANSWER else None),
+            original_size=case.size, minimized=minimized,
         )
-        return case, cx
+        return candidate, cx, check
+
+    # Limits and non-deterministic failures keep their original evidence.
+    if wanted in (Status.TIME_LIMIT_EXCEEDED, Status.MEMORY_LIMIT_EXCEEDED, Status.NON_DETERMINISTIC):
+        return pack(case, failure)
 
     ref = (
         Solution(id=f"{spec.name}__reference", task=spec.name, function=spec.reference)
-        if spec.reference
-        else None
+        if spec.reference is not None else None
     )
-    shrink_config = RunConfig(
-        tests=config.tests,
-        sizes=config.sizes,
-        timeout=min(config.timeout, 2.0),
-        repeats=1,
-        adaptive=False,
-        seed=config.seed,
-        memory_limit=config.memory_limit,
-    )
+    shrink_config = replace(config, repeats=1, adaptive=False)
     executor = ProcessExecutor()
     with executor.session(sol) as sol_session:
         ref_session = executor.session(ref) if ref is not None else None
         try:
-
-            def fails(candidate: TestCase) -> bool:
+            def check_candidate(candidate: TestCase) -> CheckResult | None:
+                if spec.input_schema is not None:
+                    values = [*candidate.args, *candidate.kwargs.values()]
+                    if len(values) != 1 or not spec.input_schema.validate(values[0]):
+                        return None
                 try:
                     reference = None
                     if ref_session is not None:
@@ -619,42 +636,28 @@ def _shrink_failure(
                             _isolated(candidate), shrink_config, allow_mutation=True
                         )
                         if reference.status != Status.SUCCESS:
-                            return False
+                            return None
                     actual = sol_session.execute(
                         _isolated(candidate), shrink_config, allow_mutation=spec.allow_mutation
                     )
-                    check = checker.check(candidate, actual, reference)
+                    return checker.check(candidate, actual, reference)
                 except ValueError:
-                    return False
-                return check.status == wanted
+                    return None
+
+            def fails(candidate: TestCase) -> bool:
+                check = check_candidate(candidate)
+                return check is not None and check.status == wanted
 
             shrunk = Shrinker(max_attempts=40).shrink(case, fails)
-            reference = None
-            if ref_session is not None:
-                reference = ref_session.execute(
-                    _isolated(shrunk), shrink_config, allow_mutation=True
-                )
-            actual = sol_session.execute(
-                _isolated(shrunk), shrink_config, allow_mutation=spec.allow_mutation
-            )
+            # Recheck both outputs on precisely the reported payload. If a repeat
+            # fails to reproduce the same status, do not mix old and new results.
+            final_check = check_candidate(shrunk)
+            if final_check is None or final_check.status != wanted:
+                return pack(case, failure)
+            return pack(shrunk, final_check)
         finally:
             if ref_session is not None:
                 ref_session.close()
-    try:
-        check = checker.check(shrunk, actual, reference)
-    except ValueError:
-        check = failure
-    minimized = (shrunk.args, shrunk.kwargs) != (case.args, case.kwargs) or shrunk.size != case.size
-    cx = CounterExample(
-        args=shrunk.args,
-        kwargs=shrunk.kwargs,
-        expected=check.expected,
-        actual=actual.output,
-        error=check.reason or actual.error,
-        original_size=case.size,
-        minimized=minimized,
-    )
-    return shrunk, cx
 
 
 def _experiment_to_run(

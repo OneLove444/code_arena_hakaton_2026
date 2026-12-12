@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import random
 import string
+from copy import deepcopy
 from types import UnionType
 from typing import Any, Callable, Union, get_args, get_origin
 
@@ -291,18 +292,22 @@ def generate_cases(
     ref = reference or func
     cases: list[Case] = []
 
+    def evaluate_reference(args: tuple, kwargs: dict):
+        ref_args, ref_kwargs = deepcopy((args, kwargs))
+        return deepcopy(ref(*ref_args, **ref_kwargs))
+
     if task.generator is not None:
         for size in sizes:
             for _ in range(cases_per_size):
                 produced = task.generator(size, rng)
-                args, kwargs = _normalize_generated(produced)
-                expected = ref(*args, **kwargs)
+                args, kwargs = deepcopy(_normalize_generated(produced))
+                expected = evaluate_reference(args, kwargs)
                 cases.append(Case(args=args, kwargs=kwargs, expected=expected, size=size, tag="random"))
         if include_edges:
             for size in (0, 1):
                 produced = task.generator(size, rng)
-                args, kwargs = _normalize_generated(produced)
-                expected = ref(*args, **kwargs)
+                args, kwargs = deepcopy(_normalize_generated(produced))
+                expected = evaluate_reference(args, kwargs)
                 cases.append(Case(args=args, kwargs=kwargs, expected=expected, size=size, tag="edge"))
         return cases
 
@@ -313,14 +318,14 @@ def generate_cases(
             if key in seen:
                 continue
             seen.add(key)
-            expected = ref(*args, **kwargs)
+            expected = evaluate_reference(args, kwargs)
             size = _payload_size(args, kwargs)
             cases.append(Case(args=args, kwargs=kwargs, expected=expected, size=size, tag="edge"))
 
     for size in sizes:
         for i in range(cases_per_size):
             args, kwargs = generate_args(func, size, rng, edge=False)
-            expected = ref(*args, **kwargs)
+            expected = evaluate_reference(args, kwargs)
             cases.append(
                 Case(args=args, kwargs=kwargs, expected=expected, size=size, tag=f"n={size}/{i}")
             )

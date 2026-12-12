@@ -37,6 +37,8 @@ class Benchmark:
             repeats=len(ok),
             status=failure.status if failure else Status.SUCCESS,
             error=failure.error if failure else None,
+            test_id=case.id,
+            seed=case.seed,
         )
 
     def run(self, solution: Solution, case: TestCase, config: RunConfig) -> BenchmarkResult:
