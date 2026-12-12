@@ -166,7 +166,7 @@ def _check_one(
             if result.timed_out:
                 timed_out = True
                 outcomes.append(CaseOutcome(case=case, result=result, passed=False))
-                # remaining cases are skipped — the process hung
+                # remaining cases are skipped - the process hung
                 for leftover in cases[len(outcomes) :]:
                     outcomes.append(
                         CaseOutcome(

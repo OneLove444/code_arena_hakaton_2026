@@ -1,3 +1,4 @@
+import ast
 import inspect
 import json
 import os
@@ -49,8 +50,11 @@ def settings(form):
 def run_files(form, files):
     options = settings(form)
     uploads = [f for f in files.getlist("solutions") if f.filename]
-    if not 1 <= len(uploads) <= 12:
-        raise ValueError("Загрузите от 1 до 12 решений.")
+    code = form.get("candidate", "")
+    if not uploads and not code.strip():
+        raise ValueError("Введите решение или выберите файл .py.")
+    if len(uploads) > 12:
+        raise ValueError("Можно выбрать до 12 файлов.")
     reference = files.get("reference")
     with TemporaryDirectory() as folder:
         root = Path(folder)
@@ -68,6 +72,9 @@ def run_files(form, files):
                 raise ValueError("Нужны файлы Python с расширением .py.")
             upload.save(root / f"{name}.py")
         options["files"] = {name: upload.filename for name, upload in modules.items()}
+        if code.strip():
+            (root / "candidate_editor.py").write_text(code, encoding="utf-8")
+            options["files"]["candidate_editor"] = "Редактор решений"
         (root / "options.json").write_text(json.dumps(options))
         command = [sys.executable, "-m", "codearena.reporting.runner"]
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
@@ -95,6 +102,13 @@ def run_files(form, files):
 
 
 def functions(module_name, kind):
+    tree = ast.parse(Path(f"{module_name}.py").read_bytes())
+    names = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            if node.name in names:
+                raise ValueError(f"Функция {node.name} объявлена дважды.")
+            names.add(node.name)
     module = import_module(module_name)
     local = [
         f for f in vars(module).values() if inspect.isfunction(f) and f.__module__ == module_name
@@ -122,6 +136,8 @@ def main():
                 name = getattr(func, "_codearena_name", func.__name__)
                 if any(s.name == name for s in arena.solutions[task]):
                     raise ValueError(f"Имя {name} повторяется. Переименуйте функцию.")
+                if len(arena.solutions[task]) >= 12:
+                    raise ValueError("За один запуск можно сравнить до 12 решений суммарно.")
                 arena.register_solution(func, task, name=name)
         current = "Эксперимент"
         run = arena.run(**options, store=False, verbose=False)

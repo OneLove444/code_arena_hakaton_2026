@@ -64,7 +64,7 @@ def estimate_complexity(points: list[ProfilePoint]) -> tuple[str | None, dict[st
     if growth < 1.8:
         scores["O(1)"] = min(scores.get("O(1)", 1.0), 0.05)
 
-    # 2^n is a last resort — only pick it if it is *much* better and n is small.
+    # 2^n is a last resort - only pick it if it is *much* better and n is small.
     ranked = sorted(scores.items(), key=lambda kv: kv[1])
     best_label, best_err = ranked[0]
     if best_label == "O(2^n)" and max(sizes) > 20:

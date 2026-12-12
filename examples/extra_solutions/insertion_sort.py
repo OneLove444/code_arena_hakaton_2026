@@ -1,4 +1,4 @@
-"""Discovered extra solution — used by Arena.discover()."""
+"""Discovered extra solution - used by Arena.discover()."""
 
 from codearena import solution
 

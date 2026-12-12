@@ -75,7 +75,7 @@ def buggy_sort(data: list[int]) -> list[int]:
 
 @arena.solution(task="sorting")
 def infinite_sort(data: list[int]) -> list[int]:
-    """Зависает — процесс должен быть завершён по таймауту."""
+    """Зависает - процесс должен быть завершён по таймауту."""
     while True:
         pass
     return list(data)

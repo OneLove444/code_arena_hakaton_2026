@@ -9,7 +9,7 @@ from .registry import RunResult
 
 def _fmt_num(value: float | None, suffix: str = "") -> str:
     if value is None:
-        return "—"
+        return "н/д"
     if value == float("inf"):
         return "∞"
     if value >= 100:
@@ -27,10 +27,10 @@ def render_console(result: RunResult) -> str:
     rows.append(header)
     rows.append("-" * len(header))
     for sol in result.solutions:
-        place = str(sol.rank) if sol.rank is not None else "—"
+        place = str(sol.rank) if sol.rank is not None else "н/д"
         time_s = _fmt_num(sol.median_time_ms, " мс")
         mem_s = _fmt_num(sol.peak_memory_kb, " КБ")
-        cx = sol.complexity or "—"
+        cx = sol.complexity or "н/д"
         rows.append(
             f"{sol.name:<22} {sol.tests_label:>10} {time_s:>12} {mem_s:>12} {cx:<12} {place:>6}"
         )

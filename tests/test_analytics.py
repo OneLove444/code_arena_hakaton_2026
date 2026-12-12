@@ -130,6 +130,7 @@ def test_uploaded_reference_with_injected_storage(tmp_path):
         speed="80",
         token=token,
         source="invalid source",
+        candidate="def broken(data: list[int]): return []",
     )
     form["reference"] = (BytesIO(b"def ref(data: list[int]): return sorted(data)"), "ref.py")
     form["solutions"] = (
@@ -140,7 +141,10 @@ def test_uploaded_reference_with_injected_storage(tmp_path):
     assert response.status_code == 303, response.text
     result = store.load(1)
     assert result.sizes == [10, 20] and result.seed == 23
-    assert result.solutions[0].eligible
+    assert [(s.name, s.eligible) for s in result.solutions] == [
+        ("sort_copy", True),
+        ("broken", False),
+    ]
     assert client.get("/?run=1&speed=0&download=json").json["weights"]["memory"] == 1
     assert result.weights["time"] == 0.8
     experiments = ExperimentStorage(store)
@@ -170,3 +174,24 @@ def test_manual_check_keeps_selected_report():
     assert "<h1>first</h1>" in result.text
     assert 'name="speed" value="25"' in result.text
     assert len(store.runs) == 2
+
+
+def test_inline_solution_limit(tmp_path):
+    client = create_app(tmp_path / "db", trusted_uploads=True).test_client()
+    token = re.search('name="token" value="([^"]+)"', client.get("/new").text)[1]
+    form = dict(
+        task="sorting",
+        sizes="5",
+        cases="1",
+        repeats="1",
+        timeout="3",
+        seed="23",
+        speed="80",
+        token=token,
+        source="def ref(data: list[int]): return sorted(data)",
+    )
+    form["candidate"] = "\n".join(f"def f{i}(data: list[int]): return data" for i in range(13))
+    response = client.post("/new", data=form)
+    assert response.status_code == 400 and "до 12 решений суммарно" in response.text
+    form["candidate"] = "def solve(data): pass\ndef solve(data): pass"
+    assert "объявлена дважды" in client.post("/new", data=form).text

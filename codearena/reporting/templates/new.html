@@ -8,7 +8,7 @@
 <main>
 <h1>Новый эксперимент</h1>
 <p>Запускайте только доверенный Python-код. Он выполняется локально с вашими правами.</p>
-{% if error %}<p role="alert">{{ error }} Выберите файлы повторно.</p>{% endif %}
+{% if error %}<p role="alert">{{ error }} Если использовали файлы, выберите их повторно.</p>{% endif %}
 <form class="experiment" method="post" enctype="multipart/form-data">
 <input type="hidden" name="token" value="{{ token }}">
 <section>
@@ -21,11 +21,12 @@
 </section>
 <section>
 <h2>02 · Решения</h2>
-<label class="upload">Добавьте файлы .py<input type="file" name="solutions" multiple required accept=".py"></label>
+<label>Код решений · Python
+<textarea name="candidate" rows="8" spellcheck="false" placeholder="def my_sort(data: list[int]) -> list[int]:&#10;    return sorted(data)">{{ form.get('candidate','') }}</textarea></label>
+<label>Добавить файлы .py<input type="file" name="solutions" multiple accept=".py"></label>
 <ul id="names"></ul>
-<p>До 12 файлов. Дайте решениям разные имена и используйте сигнатуру эталона. Вспомогательные функции начинайте с подчёркивания.</p>
-<details><summary>Пример решения для сортировки</summary><pre>def my_sort(data: list[int]) -> list[int]:
-    return sorted(data)</pre></details>
+<p>До 12 решений суммарно. Можно написать несколько функций и добавить файлы в тот же запуск. Имена должны отличаться, параметры совпадать с эталоном.</p>
+<small>Начинайте имена вспомогательных функций с _. Если есть @solution, участвуют только отмеченные функции этого файла.</small>
 </section>
 <section class="config"><h2>03 · Параметры запуска</h2>
 <div class="fields">
@@ -33,7 +34,7 @@
 {% for key,title,value,low,high,step in [('cases','Тестов на размер',3,1,100,1),('timeout','Таймаут, с',2,0.1,30,0.1),('repeats','Повторов',3,1,20,1),('seed','Seed',42,0,4294967295,1)] %}
 <label>{{ title }}<input type="number" required name="{{ key }}" value="{{ form.get(key,value) }}" min="{{ low }}" max="{{ high }}" step="{{ step }}"></label>
 {% endfor %}</div>
-<small>Граничные тесты добавляются отдельно. Общий лимит запуска 180 секунд.</small>
+<small>CodeArena создаёт входные данные автоматически и сравнивает ответы с эталоном. Граничные тесты добавляются отдельно. Общий лимит запуска 180 секунд.</small>
 <div class="row"><label>Время <output id="wt">{{ form.get('speed',70) }}%</output>
 <input type="range" min="0" max="100" name="speed" value="{{ form.get('speed',70) }}">
 Память <output id="wm">{{ 100-form.get('speed',70)|int }}%</output></label>
@@ -47,6 +48,7 @@ form.elements.speed.oninput = event => {
   document.querySelector('#wm').value = (100-event.target.value) + '%';
 };
 form.elements.solutions.onchange = event => {
+  event.target.setCustomValidity(event.target.files.length > 12 ? 'Выберите до 12 файлов' : '');
   const names = document.querySelector('#names');
   names.replaceChildren();
   for (const file of event.target.files) {
