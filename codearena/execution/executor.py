@@ -1,4 +1,9 @@
+import io
 import math
+import pickle
+import sys
+from pathlib import Path
+from types import FunctionType
 import multiprocessing as mp
 import os
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -8,13 +13,28 @@ from multiprocessing.connection import Connection
 
 from ..common.enums import Status
 from ..common.models import ExecutionResult, RunConfig, TestCase
+from ..core.registry import _load_module
 from ..core.solution import Solution
 from .watchdog import Watchdog
 from .worker import Worker
 
 
-def _run_child(pipe: Connection, solution: Solution) -> None:
+def _load_discovered_function(path, name):
+    return getattr(_load_module(Path(path)), name)
+
+
+class _SolutionPickler(pickle.Pickler):
+    def reducer_override(self, obj):
+        if isinstance(obj, FunctionType) and obj.__module__.startswith("codearena_disc_"):
+            module = sys.modules[obj.__module__]
+            if getattr(module, obj.__name__, None) is obj:
+                return _load_discovered_function, (module.__file__, obj.__name__)
+        return NotImplemented
+
+
+def _run_child(pipe: Connection, payload: bytes) -> None:
     with pipe:
+        solution = pickle.loads(payload)
         while True:
             try:
                 case, config, measure_memory = pipe.recv()
@@ -45,8 +65,10 @@ class ProcessSession:
 
     def _start(self):
         ctx = mp.get_context("spawn")
+        buffer = io.BytesIO()
+        _SolutionPickler(buffer).dump(self.solution)
         self.pipe, child = ctx.Pipe()
-        process = ctx.Process(target=_run_child, args=(child, self.solution), daemon=True)
+        process = ctx.Process(target=_run_child, args=(child, buffer.getvalue()), daemon=True)
         try:
             process.start()
             self.process = process

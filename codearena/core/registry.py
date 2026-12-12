@@ -72,7 +72,7 @@ class Registry:
 
 def _load_module(file: Path):
     name = f"codearena_disc_{file.stem}_{abs(hash(file.resolve())) % 10**8}"
-    spec = importlib.util.spec_from_file_location(name, file)
+    spec = importlib.util.spec_from_file_location(name, file.resolve())
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot import {file}")
     module = importlib.util.module_from_spec(spec)

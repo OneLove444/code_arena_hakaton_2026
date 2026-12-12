@@ -139,22 +139,22 @@ def rank_solutions(
 
     eligible = [s for s in solutions if s.eligible]
 
-    if not eligible:
-        return solutions
-
     metric_classes = {
         cls.name: cls for cls in PluginMeta.plugins("metric") if getattr(cls, "name", "")
     }
     extras = {m.name: m for m in (extra_metrics or []) if getattr(m, "name", "")}
+    unknown = weights.keys() - metric_classes.keys() - extras.keys()
+    if unknown:
+        raise ValueError(f"Unknown ranking metric: {', '.join(sorted(unknown))}")
+    if not eligible:
+        return solutions
     raw: dict[str, list[float]] = {}
     for metric_name in weights:
         if metric_name in extras:
             metric = extras[metric_name]
             raw[metric_name] = [metric.compute(s) for s in eligible]
             continue
-        cls = metric_classes.get(metric_name)
-        if cls is None:
-            continue
+        cls = metric_classes[metric_name]
         metric = cls()
         raw[metric_name] = [metric.compute(s) for s in eligible]
 

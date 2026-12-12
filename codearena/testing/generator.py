@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, get_args, get_origin, get_type_hints
 
 from ..common.models import TestCase
+from ..core.schemas import Integer
 from ..core.task import Task
 from .strategies import PATTERNS, _case, _validate_size
 
@@ -102,6 +103,22 @@ class TestGenerator:
                 inspect.signature(self.task.reference).bind(*case.args, **case.kwargs)
         else:
             case = self._from_annotations(size, case_seed, pattern, rng)
+        # A single scalar input has no container length. For a sized integer
+        # workload, use the requested n itself (within the declared domain).
+        values = [*case.args, *case.kwargs.values()]
+        if len(values) == 1 and type(values[0]) is int:
+            if pattern == "boundary":
+                case.size = abs(values[0])
+            else:
+                n = size
+                if isinstance(self.task.input_schema, Integer):
+                    schema = self.task.input_schema
+                    n = max(schema.min, min(size, schema.max))
+                if case.args:
+                    case.args = (n,)
+                else:
+                    case.kwargs = dict.fromkeys(case.kwargs, n)
+                case.size = abs(n)
         case.id = f"{self.task.name}:{self.seed}:{index}"
         self._index += 1
         self._counts[size] = count + 1

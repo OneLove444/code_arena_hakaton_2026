@@ -66,7 +66,7 @@ def estimate_complexity(points: list[ProfilePoint]) -> tuple[str | None, dict[st
     usable = [
         p for p in points if math.isfinite(p.time_ms) and p.time_ms > 0 and p.size > 0
     ]
-    if len(usable) < MIN_POINTS:
+    if len({p.size for p in usable}) < MIN_POINTS:
         return None, {}
 
     sizes = [float(p.size) for p in usable]

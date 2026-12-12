@@ -238,9 +238,13 @@ def import_json(raw: bytes) -> RunResult:
             s.name: s
             for s in as_run(experiment, category).solutions
         }
+        if set(verified) != {row.name for row in result.solutions}:
+            raise ValueError("Solution names disagree with the embedded experiment")
         for row in result.solutions:
-            original = verified.get(row.name)
-            if original and not original.eligible:
+            original = verified[row.name]
+            row.profile = original.profile
+            row.passed, row.total = original.passed, original.total
+            if not original.eligible:
                 row.eligible = False
                 row.status = original.status
                 row.error = original.error or row.error

@@ -199,9 +199,9 @@ def _check_one(
                         CaseOutcome(
                             case=leftover,
                             result=ExecutionResult(
-                                status="timeout",
+                                status="skipped",
                                 error="skipped after timeout",
-                                execution_status=Status.TIME_LIMIT_EXCEEDED,
+                                execution_status=Status.SKIPPED,
                             ),
                             passed=False,
                         )
