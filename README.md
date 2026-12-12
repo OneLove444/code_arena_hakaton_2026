@@ -141,29 +141,30 @@ examples/
 
 ## Контракты для пяти участников
 
-Публичный `codearena.Arena` запускает соревнования. Шаблон `codearena.core.arena.Arena`
-описывает будущий API. Параметры `input_schema` и `allow_mutation` пока есть только
-в шаблоне. Аналитика поддерживает и `Experiment` из `common`, и `RunResult` рабочего движка.
+Публичный `codearena.Arena` — это же класс, что и `codearena.core.arena.Arena`.
+`Arena.run()` собирает канонический `Experiment` (`arena.last_experiment`) через модули
+`testing`, `execution` и `analysis`, затем конвертирует его в `RunResult` для отчётов
+и SQLite. У задачи есть `input_schema` и `allow_mutation`; независимость входов эталона
+и решений гарантируется копией `TestCase` перед каждым запуском.
 
-Из корня репозитория выполните `python3 -m codearena.demo` и откройте `demo.html`.
-Проверка контрактов и демо - `python3 -m unittest discover -s tests -p test_integration.py`.
+Из корня репозитория выполните `python examples/sorting_contest.py`.
+Проверка контрактов и демо — `python -m unittest discover -s tests -p test_integration.py`.
 
-| Участник | Модуль | Что реализовать |
+| Участник | Модуль | Что реализовано |
 | --- | --- | --- |
-| 1 | core | Arena, Registry, схемы, регистрацию плагинов и сборку Experiment |
+| 1 | core | Arena, Registry, схемы, регистрация плагинов, сборка Experiment |
 | 2 | testing | TestGenerator, стратегии, CorrectnessChecker, свойства и Shrinker |
 | 3 | execution | ProcessExecutor, Worker, лимиты, таймауты и повторные проверки |
 | 4 | analysis | Profiler, Benchmark, ComplexityAnalyzer и AdaptiveTesting |
 | 5 | reporting | SQLiteStorage, рейтинг, Парето, регрессии, объяснения и отчёты |
 
 Общие типы находятся в [common/models.py](codearena/common/models.py), статусы в [common/enums.py](codearena/common/enums.py).
-Методы с `NotImplementedError` - точки реализации. Пример данных для работы без других модулей даёт `codearena.demo.mock_experiment()`.
 
-1. Registry хранит Task и Solution. Arena преобразует параметры run в RunConfig и передаёт task.allow_mutation исполнителю.
-2. TestGenerator(task, seed).generate(size) возвращает TestCase. Исполнитель вызывает function(*case.args, **case.kwargs). Эталон запускается отдельно как Solution.
-3. SUCCESS исполнителя означает завершение без ошибки. Checker сохраняет исходный ExecutionResult и выставляет итоговый CheckResult.status. При отсутствии эталона используются свойства. Адаптер свойства для одного аргумента вызывает функцию с case.args[0] и output.
-4. Shrinker получает предикат, повторяющий проверку той же ошибки. Для корректных решений время и память измеряются отдельно. Время в секундах, память в байтах. Сложность оценивается по одной паре решения и категории на разных размерах.
-5. Arena собирает Experiment. Ключи counterexamples и worst_cases - идентификаторы решений. Reporter.render возвращает текст отчёта.
+1. Registry хранит Task и Solution. Arena преобразует параметры run в RunConfig и передаёт `task.allow_mutation` исполнителю.
+2. TestGenerator(task, seed).generate(size) возвращает TestCase с id, category, size и seed. Исполнитель вызывает function(*case.args, **case.kwargs) на копии входа. Эталон запускается отдельно как Solution.
+3. SUCCESS исполнителя означает завершение без ошибки. Checker сохраняет исходный ExecutionResult и выставляет итоговый CheckResult.status. При отсутствии эталона используются свойства.
+4. Shrinker получает предикат, повторяющий проверку той же ошибки; ожидаемый и фактический ответы пересчитываются на уменьшенном входе. Для корректных решений Benchmark/Profiler измеряют время и память отдельно. Сложность оценивается по одной паре решения и категории.
+5. Arena собирает Experiment. Ключи counterexamples и worst_cases — идентификаторы решений. `RunResult` — представление того же эксперимента для HTML и истории.
 
 ### Запуск Python-файла через браузер
 
