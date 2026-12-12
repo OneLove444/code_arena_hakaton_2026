@@ -57,8 +57,10 @@ def resolve_weights(weights: dict[str, float] | str | None) -> dict[str, float]:
     total = sum(max(v, 0.0) for v in weights.values()) or 1.0
     return {k: max(v, 0.0) / total for k, v in weights.items()}
 
-
-def check_measurements(solution: SolutionResult) -> None:
+def check_measurements(
+    solution: SolutionResult,
+    required_sizes: set[int] | None = None,
+) -> None:
     if solution.eligible:
         if (
             solution.status not in (None, Status.SUCCESS)
@@ -68,26 +70,75 @@ def check_measurements(solution: SolutionResult) -> None:
             or not 0 < solution.passed == solution.total
         ):
             solution.eligible = False
+
         elif not solution.profile or any(
-            not (0 <= p.time_ms < math.inf and 0 <= p.memory_kb < math.inf)
+            not (
+                0 <= p.time_ms < math.inf
+                and 0 <= p.memory_kb < math.inf
+            )
             for p in solution.profile
         ):
             solution.eligible = False
             solution.error = "Нет полного замера времени и памяти"
+
+        elif required_sizes is not None:
+            measured_sizes = {p.size for p in solution.profile}
+
+            if not required_sizes or measured_sizes != required_sizes:
+                solution.eligible = False
+                solution.error = (
+                    "Неполный или некорректный набор измерений. "
+                    f"Ожидались размеры: {sorted(required_sizes)}. "
+                    f"Получены: {sorted(measured_sizes)}."
+                )
+
+            elif len(solution.profile) != len(measured_sizes):
+                solution.eligible = False
+                solution.error = "Обнаружены повторяющиеся размеры в профиле"
+
     if not solution.eligible:
         solution.rank = solution.score = None
+        
+def expected_sizes(result: RunResult) -> set[int]:
+    experiment = result.extra.get("experiment", {})
+    category = result.extra.get("category", "")
 
+    cases = experiment.get("benchmark_cases", [])
+    benchmarks = experiment.get("benchmarks", [])
+
+    if cases or benchmarks:
+        return {
+            item["size"]
+            for item in [*cases, *benchmarks]
+            if not category or item["category"] == category
+        }
+
+    return set(result.sizes)
 
 def rank_solutions(
     solutions: list[SolutionResult],
     weights: dict[str, float] | str | None = None,
     extra_metrics: list | None = None,
+    required_sizes: set[int] | None = None,
 ) -> list[SolutionResult]:
-    """Mutate and return solutions with rank/score. Ineligible stay unranked."""
     weights = resolve_weights(weights)
+
     for solution in solutions:
         check_measurements(solution)
+
+    if required_sizes is None:
+        required_sizes = {
+            point.size
+            for solution in solutions
+            if solution.eligible
+            for point in solution.profile
+        }
+
+    for solution in solutions:
+        check_measurements(solution, required_sizes)
+
     eligible = [s for s in solutions if s.eligible]
+
     if not eligible:
         return solutions
 
@@ -124,13 +175,24 @@ def rank_solutions(
 
     return solutions
 
-
 def apply_ranking(
     result: RunResult,
     weights: dict[str, float] | str | None = None,
     extra_metrics: list | None = None,
 ) -> RunResult:
-    result.weights = resolve_weights(weights if weights is not None else result.weights)
-    rank_solutions(result.solutions, result.weights, extra_metrics=extra_metrics)
-    result.solutions.sort(key=lambda s: (s.rank is None, s.rank or 0, s.name))
+    result.weights = resolve_weights(
+        weights if weights is not None else result.weights
+    )
+
+    rank_solutions(
+        result.solutions,
+        result.weights,
+        extra_metrics=extra_metrics,
+        required_sizes=expected_sizes(result),
+    )
+
+    result.solutions.sort(
+        key=lambda s: (s.rank is None, s.rank or 0, s.name)
+    )
+
     return result

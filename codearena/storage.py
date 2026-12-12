@@ -11,7 +11,11 @@ from typing import Any, Protocol, TypedDict
 from pydantic import TypeAdapter
 
 from .common.enums import Status
-from .ranking import apply_ranking, check_measurements
+from .ranking import (
+    apply_ranking,
+    check_measurements,
+    expected_sizes,
+)
 from .registry import (
     CounterExample,
     ProfilePoint,
@@ -161,7 +165,14 @@ def run_result_from_dict(data: dict[str, Any]) -> RunResult:
         extra=data.get("extra") or {},
     )
     for row in result.solutions:
-        check_measurements(row)
+        check_measurements(row, expected_sizes(result))
+
+    if set(result.weights) <= {"time", "memory"}:
+        return apply_ranking(
+            result,
+            result.weights or "default",
+        )
+
     return result
 
 
@@ -221,7 +232,12 @@ def import_json(raw: bytes) -> RunResult:
         experiment = read_experiment(result.extra["experiment"])
         if experiment.task != result.task:
             raise ValueError("Inconsistent experiment task")
-        verified = {s.name: s for s in as_run(experiment).solutions}
+        category = result.extra.get("category", "")
+
+        verified = {
+            s.name: s
+            for s in as_run(experiment, category).solutions
+        }
         for row in result.solutions:
             original = verified.get(row.name)
             if original and not original.eligible:
@@ -240,7 +256,7 @@ def import_json(raw: bytes) -> RunResult:
     for s in result.solutions:
         if not 0 <= s.passed <= s.total:
             raise ValueError("Invalid test counts")
-        check_measurements(s)
+        check_measurements(s, expected_sizes(result))
         for p in s.profile:
             if p.size < 0 or not (p.time_ms >= 0 and p.memory_kb >= 0):
                 raise ValueError("Invalid measurement")

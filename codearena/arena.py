@@ -744,6 +744,7 @@ def _experiment_to_run(
     weights: dict[str, float],
     extra_metrics: list | None,
 ) -> RunResult:
+    from .reporting.adapter import profile_points, schema
     benches = {}
     for bench in experiment.benchmarks:
         benches.setdefault(bench.solution_id, []).append(bench)
@@ -752,20 +753,7 @@ def _experiment_to_run(
     for sol in solutions:
         ev = evaluations[sol.id]
         passed = sum(1 for c in ev.checks if c.status == Status.SUCCESS)
-        profile = []
-        for bench in benches.get(sol.id, []):
-            if not math.isfinite(bench.median_time):
-                continue
-            peak = bench.peak_memory
-            if peak is None:
-                continue
-            profile.append(
-                ProfilePoint(
-                    size=bench.size,
-                    time_ms=bench.median_time * 1000.0,
-                    memory_kb=(int(peak) if peak else 0) / 1024.0,
-                )
-            )
+        profile = profile_points(benches.get(sol.id, []))
         estimate = estimates.get(sol.id)
         eligible = ev.eligible and bool(profile)
         rows.append(
@@ -793,6 +781,13 @@ def _experiment_to_run(
         repeats=experiment.config.repeats,
         solutions=rows,
         weights=weights,
+        extra={
+            "experiment": schema.dump_python(
+                experiment,
+                mode="json",
+                fallback=repr,
+            ),
+        },
     )
     apply_ranking(run, run.weights, extra_metrics=extra_metrics)
     return run
