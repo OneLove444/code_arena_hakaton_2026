@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+from pydantic import TypeAdapter
 
 from .ranking import apply_ranking
 from .registry import (
@@ -137,7 +140,7 @@ def run_result_from_dict(data: dict[str, Any]) -> RunResult:
         timestamp=data.get("timestamp") or "",
         extra=data.get("extra") or {},
     )
-    return apply_ranking(result, result.weights)
+    return result
 
 
 def diff_runs(left: RunResult, right: RunResult) -> dict[str, Any]:
@@ -165,3 +168,54 @@ def diff_runs(left: RunResult, right: RunResult) -> dict[str, Any]:
         "right": {"task": right.task, "timestamp": right.timestamp},
         "rows": rows,
     }
+
+
+run_schema = TypeAdapter(RunResult)
+
+
+def export_json(result: RunResult) -> str:
+    """JSON null denotes an unavailable measurement."""
+    return run_schema.dump_json(result, indent=2, fallback=repr).decode()
+
+
+def import_json(raw: bytes) -> RunResult:
+    from .reporting.adapter import as_run, schema
+
+    data = json.loads(raw)
+    if "config" in data and "id" in data:
+        experiment = schema.validate_json(raw, strict=True)
+        data = json.loads(export_json(as_run(experiment)))
+    for solution in data["solutions"]:
+        for point in solution.get("profile", []):
+            for key in ("time_ms", "memory_kb"):
+                if point[key] is None:
+                    point[key] = math.inf
+        scores = solution.get("complexity_scores", {})
+        for key, value in scores.items():
+            if value is None:
+                scores[key] = math.inf
+    result = run_schema.validate_json(json.dumps(data), strict=True)
+    if "experiment" in result.extra:
+        schema.validate_python(result.extra["experiment"])
+    if not -(2**63) <= result.seed < 2**63:
+        raise ValueError("Invalid seed")
+    names = {s.name.strip() for s in result.solutions}
+    if not result.task.strip() or not names or "" in names or len(names) != len(result.solutions):
+        raise ValueError("Invalid names")
+    if result.repeats < 1 or not 0 < result.timeout < math.inf or any(n < 0 for n in result.sizes):
+        raise ValueError("Invalid configuration")
+    if any(not 0 <= w < math.inf for w in result.weights.values()):
+        raise ValueError("Invalid weights")
+    for s in result.solutions:
+        if not 0 <= s.passed <= s.total:
+            raise ValueError("Invalid test counts")
+        s.eligible = (
+            s.eligible and s.passed == s.total > 0 and not (s.timeout or s.crashed or s.error)
+        )
+        for p in s.profile:
+            if p.size < 0 or not (p.time_ms >= 0 and p.memory_kb >= 0):
+                raise ValueError("Invalid measurement")
+    result.extra.pop("run_id", None)
+    if set(result.weights) <= {"time", "memory"}:
+        return apply_ranking(result, result.weights if sum(result.weights.values()) else "default")
+    return result

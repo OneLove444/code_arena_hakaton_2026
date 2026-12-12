@@ -12,14 +12,8 @@ class TimeMetric(MetricPlugin):
     weight = 0.7
 
     def compute(self, solution_result: SolutionResult) -> float:
-        if not solution_result.profile:
-            return float("inf")
-        times = [p.time_ms for p in solution_result.profile if math.isfinite(p.time_ms)]
-        if not times:
-            return float("inf")
-        # Prefer the largest-size sample so complexity differences show up.
-        finite = [p.time_ms for p in solution_result.profile if math.isfinite(p.time_ms)]
-        return finite[-1]
+        point = max(solution_result.profile, key=lambda p: p.size, default=None)
+        return point.time_ms if point else math.inf
 
 
 class MemoryMetric(MetricPlugin):
@@ -49,7 +43,7 @@ def _normalize(values: list[float]) -> list[float]:
     if math.isclose(lo, hi):
         return [0.0 if math.isfinite(v) else 1.0 for v in values]
     span = hi - lo
-    return [0.0 if not math.isfinite(v) else (v - lo) / span for v in values]
+    return [1.0 if not math.isfinite(v) else (v - lo) / span for v in values]
 
 
 def resolve_weights(weights: dict[str, float] | str | None) -> dict[str, float]:
