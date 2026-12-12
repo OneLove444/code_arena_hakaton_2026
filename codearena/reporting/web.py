@@ -106,7 +106,7 @@ def create_app(
 
     @app.before_request
     def check_upload():
-        if request.endpoint not in ("experiment", "execute_upload"):
+        if request.endpoint != "experiment":
             return
         if not can_execute():
             abort(403)
@@ -136,7 +136,7 @@ def create_app(
             token=upload_token, error=error, form=request.form, online=True
         ), 400 if error else 200
 
-    def page(error=None, execution=None):
+    def page(error=None):
         history = storage.list_runs(limit=-1)
         current = 0 if initial or not history else history[0]["id"]
         try:
@@ -188,10 +188,7 @@ def create_app(
             run_id=run_id,
             speed=speed,
             error=error,
-            upload_token=upload_token if can_execute() else None,
-            execution=execution,
-            manual=request.endpoint == "execute_upload",
-            fields=request.form,
+            can_run=can_execute(),
         )
 
     @app.get("/")
@@ -208,43 +205,6 @@ def create_app(
                 "Проверьте файл. Нужен JSON одного запуска CodeArena с задачей и решениями."
             ), 400
         return redirect(f"/?run={run_id}", code=303)
-
-    @app.post("/execute")
-    def execute_upload():
-        file = request.files.get("solution")
-        source = request.form.get("code", "").encode()
-        if file and file.filename:
-            if not file.filename.lower().endswith(".py"):
-                return page("Выберите файл .py."), 400
-            source = file.read()
-        if not source.strip():
-            return page("Введите функцию или выберите файл."), 400
-        try:
-            timeout = float(request.form.get("timeout", "3"))
-            if not 0.1 <= timeout <= 30:
-                raise ValueError
-        except ValueError:
-            return page("Укажите лимит от 0,1 до 30 секунд."), 400
-        try:
-            args = json.loads(request.form.get("args", "[]"))
-            kwargs = json.loads(request.form.get("kwargs", "{}"))
-            if not isinstance(args, list) or not isinstance(kwargs, dict):
-                raise ValueError
-        except (ValueError, RecursionError):
-            return page(
-                "Введите аргументы по порядку в массиве JSON. Параметры по имени укажите в объекте JSON."
-            ), 400
-        entrypoint = request.form.get("entrypoint", "").strip()
-        if not entrypoint.isidentifier():
-            return page("Проверьте имя функции."), 400
-        case = TestCase("web", tuple(args), kwargs, "manual", len(args), 0)
-        try:
-            config = RunConfig(timeout=timeout, **execution_options(request.form))
-        except ValueError as exc:
-            return page(str(exc)), 400
-        with _execution_lock:
-            result = execute_file(source, entrypoint, case, config)
-        return page(execution=result)
 
     @app.errorhandler(413)
     def too_large(error):

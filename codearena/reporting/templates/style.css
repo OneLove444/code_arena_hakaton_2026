@@ -95,16 +95,7 @@ nav .button{font-size:12px}
 .forest{height:40px}
 }
 
-.manual{margin:0 0 24px;padding:17px 20px}
-.manual p{margin:12px 0}
-.manual form,.manual label{display:grid;gap:7px;min-width:0}
-.manual form{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px;align-items:end}
-.manual input{width:100%;min-width:0;padding:9px;border:1px solid #bdd4d0;border-radius:8px}
-.manual pre{padding:10px;background:#eef6f4;border-radius:8px}
 
-.manual .wide{grid-column:1/-1}
-.manual textarea{font:14px/1.6 monospace;resize:vertical;min-width:0}
-.manual select{width:100%}
 details p{margin:12px 0}
 
 .filters{display:flex;flex-wrap:wrap;gap:14px}
