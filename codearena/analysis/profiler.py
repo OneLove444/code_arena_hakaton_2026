@@ -38,10 +38,11 @@ class Profiler:
         """Run both measurements and return a human-readable summary."""
         timed = self.measure_time(solution, case, config)
         mem = self.measure_memory(solution, case, config)
+        failure = timed if timed.status != Status.SUCCESS else mem
         lines = [f"Solution {solution.id!r} · case {case.id!r}"]
-        lines.append(f"  status:   {timed.status.value}")
-        if timed.status != Status.SUCCESS and timed.error:
-            lines.append(f"  error:    {timed.error}")
+        lines.append(f"  status:   {failure.status.value}")
+        if failure.status != Status.SUCCESS and failure.error:
+            lines.append(f"  error:    {failure.error}")
         if timed.duration is not None:
             lines.append(f"  time:     {timed.duration * 1000:.3f} ms")
         if mem.peak_memory is not None:

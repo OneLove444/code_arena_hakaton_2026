@@ -22,6 +22,7 @@ class ExecutionResult:
     traceback: str | None = None
     elapsed_s: float | None = None
     peak_memory_bytes: int | None = None
+    execution_status: Status = Status.SUCCESS
 
     @property
     def ok(self) -> bool:
@@ -58,9 +59,18 @@ def values_equal(left: Any, right: Any, rel_tol: float = 1e-9, abs_tol: float = 
 class IsolatedSession:
     """Expose the original backend API using a ProcessExecutor session."""
 
-    def __init__(self, func: Callable, timeout: float = 5.0) -> None:
+    def __init__(
+        self,
+        func: Callable,
+        timeout: float = 5.0,
+        *,
+        allow_mutation: bool = False,
+        memory_limit: int | None = None,
+    ) -> None:
         self.func = func
         self.timeout = timeout
+        self.allow_mutation = allow_mutation
+        self.memory_limit = memory_limit
         self._session = ProcessExecutor().session(
             Solution(getattr(func, "__name__", "solution"), "", func)
         )
@@ -74,14 +84,23 @@ class IsolatedSession:
         measure_memory: bool = False,
     ) -> ExecutionResult:
         case = TestCase("backend", args, kwargs or {}, "", 0, 0)
-        config = RunConfig(timeout=self.timeout if timeout is None else timeout)
+        config = RunConfig(
+            timeout=self.timeout if timeout is None else timeout, memory_limit=self.memory_limit
+        )
         result = self._session.execute(
-            case, config, allow_mutation=True, measure_memory=measure_memory
+            case, config, allow_mutation=self.allow_mutation, measure_memory=measure_memory
         )
         if result.status == Status.TIME_LIMIT_EXCEEDED:
-            return ExecutionResult(status="timeout", error=result.error)
+            return ExecutionResult(
+                status="timeout", error=result.error, execution_status=result.status
+            )
         if result.status != Status.SUCCESS:
-            return ExecutionResult(status="error", error=result.error, traceback=result.traceback)
+            return ExecutionResult(
+                status="error",
+                error=result.error or result.status.value,
+                traceback=result.traceback,
+                execution_status=result.status,
+            )
         return ExecutionResult(
             status="ok",
             value=result.output,
@@ -106,9 +125,13 @@ def execute(
     *,
     timeout: float = 5.0,
     measure_memory: bool = False,
+    allow_mutation: bool = False,
+    memory_limit: int | None = None,
 ) -> ExecutionResult:
     """Run a single call in a fresh subprocess."""
-    with IsolatedSession(func, timeout=timeout) as session:
+    with IsolatedSession(
+        func, timeout=timeout, allow_mutation=allow_mutation, memory_limit=memory_limit
+    ) as session:
         return session.run(args, kwargs or {}, timeout=timeout, measure_memory=measure_memory)
 
 
@@ -156,11 +179,15 @@ def _check_one(
     func: Callable,
     cases: list[Case],
     timeout: float,
+    allow_mutation: bool,
+    memory_limit: int | None,
 ) -> SolutionCheck:
     outcomes: list[CaseOutcome] = []
     timed_out = False
     crashed = False
-    with IsolatedSession(func, timeout=timeout) as session:
+    with IsolatedSession(
+        func, timeout=timeout, allow_mutation=allow_mutation, memory_limit=memory_limit
+    ) as session:
         for case in cases:
             result = session.run(case.args, case.kwargs, timeout=timeout)
             if result.timed_out:
@@ -171,13 +198,17 @@ def _check_one(
                     outcomes.append(
                         CaseOutcome(
                             case=leftover,
-                            result=ExecutionResult(status="timeout", error="skipped after timeout"),
+                            result=ExecutionResult(
+                                status="timeout",
+                                error="skipped after timeout",
+                                execution_status=Status.TIME_LIMIT_EXCEEDED,
+                            ),
                             passed=False,
                         )
                     )
                 break
             if result.status == "error":
-                crashed = True
+                crashed |= result.execution_status == Status.RUNTIME_ERROR
                 passed = False
             else:
                 passed = values_equal(result.value, case.expected)
@@ -190,6 +221,8 @@ def check_solutions_parallel(
     *,
     timeout: float = 5.0,
     max_workers: int | None = None,
+    allow_mutation: bool = False,
+    memory_limit: int | None = None,
 ) -> list[SolutionCheck]:
     """Correctness-check several solutions at once.
 
@@ -203,7 +236,7 @@ def check_solutions_parallel(
     results: dict[str, SolutionCheck] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
-            pool.submit(_check_one, name, func, cases, timeout): name
+            pool.submit(_check_one, name, func, cases, timeout, allow_mutation, memory_limit): name
             for name, func, cases in job_list
         }
         for fut in as_completed(futures):

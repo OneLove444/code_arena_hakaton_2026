@@ -34,6 +34,8 @@ def render_console(result: RunResult) -> str:
         rows.append(
             f"{sol.name:<22} {sol.tests_label:>10} {time_s:>12} {mem_s:>12} {cx:<12} {place:>6}"
         )
+        if sol.status and not sol.eligible:
+            rows.append(f"  {sol.status.value}")
         if sol.counterexample:
             for line in sol.counterexample.format().splitlines():
                 rows.append(f"  {line}")

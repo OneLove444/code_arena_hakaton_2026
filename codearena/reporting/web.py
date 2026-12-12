@@ -15,7 +15,7 @@ from ..execution.upload import execute_file
 from ..ranking import TimeMetric, apply_ranking
 from ..registry import RunResult
 from ..storage import RunStorage, Storage, export_json, import_json
-from .runner import run_files
+from .runner import execution_options, run_files
 
 templates = Environment(
     loader=FileSystemLoader(Path(__file__).with_name("templates")), autoescape=True
@@ -195,7 +195,11 @@ def create_app(
         if not entrypoint.isidentifier():
             return page("Проверьте имя функции."), 400
         case = TestCase("web", tuple(args), kwargs, "manual", len(args), 0)
-        result = execute_file(source, entrypoint, case, RunConfig(timeout=timeout))
+        try:
+            config = RunConfig(timeout=timeout, **execution_options(request.form))
+        except ValueError as exc:
+            return page(str(exc)), 400
+        result = execute_file(source, entrypoint, case, config)
         return page(execution=result)
 
     @app.errorhandler(413)

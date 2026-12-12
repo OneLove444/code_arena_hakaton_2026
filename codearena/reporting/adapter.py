@@ -45,6 +45,7 @@ def as_run(experiment: Experiment) -> RunResult:
             failed = next(
                 (f for f in failures if case and f.execution.test_id == case.id), failures[0]
             )
+            row.status = failed.status
             row.timeout = failed.status == Status.TIME_LIMIT_EXCEEDED
             row.crashed = failed.status == Status.RUNTIME_ERROR
             row.error = failed.reason or failed.execution.error or failed.status.value
@@ -58,6 +59,8 @@ def as_run(experiment: Experiment) -> RunResult:
                     case.size,
                     True,
                 )
+        elif row.eligible:
+            row.status = Status.SUCCESS
         rows.append(row)
     cfg = experiment.config
     run = RunResult(

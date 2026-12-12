@@ -10,6 +10,7 @@ from typing import Any, Protocol, TypedDict
 
 from pydantic import TypeAdapter
 
+from .common.enums import Status
 from .ranking import apply_ranking
 from .registry import (
     CounterExample,
@@ -136,6 +137,7 @@ def run_result_from_dict(data: dict[str, Any]) -> RunResult:
                 total=item.get("total", 0),
                 timeout=item.get("timeout", False),
                 crashed=item.get("crashed", False),
+                status=Status(item["status"]) if item.get("status") else None,
                 error=item.get("error"),
                 counterexample=counter,
                 profile=profile,
@@ -228,7 +230,7 @@ def import_json(raw: bytes) -> RunResult:
         if not 0 <= s.passed <= s.total:
             raise ValueError("Invalid test counts")
         s.eligible = (
-            s.eligible and s.passed == s.total > 0 and not (s.timeout or s.crashed or s.error)
+            s.eligible and s.status in (None, Status.SUCCESS) and s.passed == s.total > 0 and not (s.timeout or s.crashed or s.error)
         )
         for p in s.profile:
             if p.size < 0 or not (p.time_ms >= 0 and p.memory_kb >= 0):

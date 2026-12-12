@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -22,14 +23,16 @@ from .analysis.adaptive import AdaptiveTesting
 from .analysis.benchmark import Benchmark
 from .analysis.complexity import ComplexityAnalyzer
 from .common.enums import Status
-from .common.models import CheckResult, Experiment, RunConfig, TestCase
+from .common.models import CheckResult, ExecutionResult, Experiment, RunConfig, TestCase
 from .core.plugins import Checker, Reporter
 from .core.registry import Registry, _load_module
 from .core.schemas import Schema
 from .core.solution import Solution
 from .core.task import Task
-from .dashboard import render_console, save_html, serve as serve_html
+from .dashboard import render_console, save_html
+from .dashboard import serve as serve_html
 from .execution.executor import ProcessExecutor
+from .execution.limits import ResourceLimits
 from .generator import _normalize_generated
 from .profiler import hotspot_report
 from .ranking import apply_ranking, resolve_weights
@@ -275,7 +278,9 @@ class Arena:
             adaptive=adaptive,
             seed=seed,
             memory_limit=memory_limit,
+            allow_mutation=spec.allow_mutation,
         )
+        ResourceLimits.validate(config)
 
         if verbose:
             print(f"[arena] task={task_name} solutions={len(solutions)} sizes={sizes} seed={seed}")
@@ -329,6 +334,18 @@ class Arena:
             pairs = []
             for case in profile_cases:
                 bench = Benchmark().run(sol, deepcopy(case), config)
+                if bench.status != Status.SUCCESS:
+                    failed = ExecutionResult(case.id, sol.id, bench.status, error=bench.error)
+                    check = CheckResult(failed, bench.status, reason=bench.error or bench.status.value)
+                    ev.checks.append(check)
+                    experiment.checks.append(check)
+                    if not any(existing.id == case.id for existing in experiment.cases):
+                        experiment.cases.append(case)
+                    ev.error = check.reason
+                    ev.timeout = bench.status == Status.TIME_LIMIT_EXCEEDED
+                    ev.crashed = bench.status == Status.RUNTIME_ERROR
+                    ev.eligible = False
+                    break
                 peak = bench.peak_memory
                 if peak is not None and type(peak) is not int:
                     peak = int(round(peak)) if math.isfinite(peak) else None
@@ -336,6 +353,8 @@ class Arena:
                 experiment.benchmarks.append(bench)
                 samples.append(bench)
                 pairs.append((case, bench))
+            if not ev.eligible:
+                continue
             valid = [b for b in samples if math.isfinite(b.median_time)]
             if len(valid) >= 2:
                 experiment.estimates.append(ComplexityAnalyzer().estimate(valid))
@@ -346,7 +365,10 @@ class Arena:
             if profile_hotspots and profile_cases:
                 case = profile_cases[0]
                 try:
-                    ev.hotspots = hotspot_report(sol.func, case.args, case.kwargs)
+                    profile = Solution(sol.id, sol.task, partial(hotspot_report, sol.func))
+                    payload = replace(case, args=(case.args, case.kwargs), kwargs={})
+                    snapshot = ProcessExecutor().execute(profile, payload, config, allow_mutation=spec.allow_mutation)
+                    ev.hotspots = snapshot.output if snapshot.status == Status.SUCCESS else snapshot.status.value
                 except Exception as exc:
                     ev.hotspots = repr(exc)
 
@@ -499,9 +521,16 @@ def _evaluate_solution(
     ev = _SolutionEval()
     first_failure: CheckResult | None = None
     first_case: TestCase | None = None
-    with ProcessExecutor().session(sol) as session:
-        for case in cases:
-            result = session.execute(_isolated(case), config, allow_mutation=spec.allow_mutation)
+    executor = ProcessExecutor()
+    with executor.session(sol) as session:
+        for index, case in enumerate(cases):
+            runs = []
+            for _ in range(max(1, config.repeats)):
+                run = session.execute(_isolated(case), config, allow_mutation=spec.allow_mutation)
+                runs.append(run)
+                if run.status in (Status.TIME_LIMIT_EXCEEDED, Status.MEMORY_LIMIT_EXCEEDED):
+                    break
+            result = executor.check_stability(runs)
             reference = ref_by_id.get(case.id)
             try:
                 check = checker.check(case, result, reference)
@@ -518,7 +547,7 @@ def _evaluate_solution(
                 first_case = case
                 ev.error = check.reason or result.error
                 if check.status == Status.TIME_LIMIT_EXCEEDED:
-                    for leftover in cases[len(ev.checks) :]:
+                    for leftover in cases[index + 1 :]:
                         skipped = replace(
                             result,
                             test_id=leftover.id,
@@ -551,13 +580,13 @@ def _shrink_failure(
     checker: CorrectnessChecker,
 ) -> tuple[TestCase, CounterExample]:
     wanted = failure.status
-    if wanted == Status.TIME_LIMIT_EXCEEDED:
+    if wanted in (Status.TIME_LIMIT_EXCEEDED, Status.MEMORY_LIMIT_EXCEEDED, Status.NON_DETERMINISTIC):
         cx = CounterExample(
             args=case.args,
             kwargs=case.kwargs,
             expected=failure.expected,
             actual=failure.execution.output,
-            error=failure.reason or failure.execution.error or "timeout",
+            error=failure.reason or failure.execution.error or wanted.value,
             original_size=case.size,
             minimized=False,
         )
@@ -674,6 +703,7 @@ def _experiment_to_run(
                 complexity_scores={} if estimate is None else {estimate.model: estimate.error},
                 eligible=eligible,
                 hotspots=ev.hotspots,
+                status=next((c.status for c in ev.checks if c.status != Status.SUCCESS), Status.SUCCESS if ev.eligible else None),
             )
         )
     run = RunResult(

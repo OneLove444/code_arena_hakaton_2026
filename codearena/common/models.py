@@ -19,6 +19,7 @@ class RunConfig:
     adaptive: bool = False
     seed: int = 0
     memory_limit: int | None = None
+    allow_mutation: bool = False
 
 
 @dataclass
@@ -61,6 +62,8 @@ class BenchmarkResult:
     median_time: float
     peak_memory: int
     repeats: int
+    status: Status = Status.SUCCESS
+    error: str | None = None
 
 
 @dataclass
