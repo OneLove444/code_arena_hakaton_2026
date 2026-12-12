@@ -2,6 +2,7 @@ from enum import Enum
 
 
 class Status(str, Enum):
+    SKIPPED = "SKIPPED"
     SUCCESS = "SUCCESS"
     WRONG_ANSWER = "WRONG_ANSWER"
     TIME_LIMIT_EXCEEDED = "TIME_LIMIT_EXCEEDED"

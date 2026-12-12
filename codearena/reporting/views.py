@@ -18,9 +18,13 @@ def checks_by_category(experiment):
     stats = defaultdict(lambda: defaultdict(list))
     for check in experiment.checks:
         category = categories.get(check.execution.test_id, "other")
-        stats[category][check.execution.solution_id].append(check.status == Status.SUCCESS)
+        stats[category][check.execution.solution_id].append(check.status)
     return {
-        category: {name: f"{sum(values)}/{len(values)}" for name, values in rows.items()}
+        category: {
+            name: f"{values.count(Status.SUCCESS)}/{len(values) - values.count(Status.SKIPPED)}"
+            + (f" · пропущено {values.count(Status.SKIPPED)}" if Status.SKIPPED in values else "")
+            for name, values in rows.items()
+        }
         for category, rows in sorted(stats.items())
     }
 

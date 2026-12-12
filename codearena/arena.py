@@ -8,6 +8,7 @@ import multiprocessing as mp
 import os
 import random
 import uuid
+from statistics import median
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
@@ -259,11 +260,16 @@ class Arena:
         tests: int | None = None,
         adaptive: bool = False,
         memory_limit: int | None = None,
+        checker: str | None = None,
+        generator: str | None = None,
     ) -> RunResult:
         if hasattr(mp, "freeze_support"):
             mp.freeze_support()
         task_name = task or _single_key(self.tasks, "task")
         spec = self.registry.get_task(task_name)
+        if generator is not None:
+            spec = replace(spec, generator=self._named_generators[generator])
+        selected_checker = self._checkers[checker] if checker is not None else CorrectnessChecker(spec)
         solutions = self.registry.solutions(task_name)
         if not solutions:
             raise RuntimeError(f"no solutions registered for {task_name!r}")
@@ -301,7 +307,7 @@ class Arena:
         evaluations: dict[str, _SolutionEval] = {}
         with ThreadPoolExecutor(max_workers=max(pool_workers, 1)) as pool:
             futures = {
-                pool.submit(_evaluate_solution, sol, spec, cases, ref_by_id, config): sol.id
+                pool.submit(_evaluate_solution, sol, spec, cases, ref_by_id, config, selected_checker): sol.id
                 for sol in solutions
             }
             for fut in as_completed(futures):
@@ -392,7 +398,9 @@ class Arena:
             solutions,
             evaluations,
             weights=resolve_weights(weights),
-            extra_metrics=self._custom_metrics,
+            extra_metrics=[*self._custom_metrics, *(
+                _ExecutionMetric(name, fn, evaluations) for name, fn in self._named_metrics.items()
+            )],
         )
         self.last_experiment = experiment
         self.last_result = run
@@ -424,13 +432,19 @@ class Arena:
         if isinstance(result, str) and format is None:
             format = result
             result = None
-        if format == "json":
+        if format in self._reporters or format == "json":
             from .reporting.dashboard import JsonReporter
 
             experiment = self.last_experiment
+            if result is not None and result is not self.last_result:
+                from .reporting.views import experiment_of
+                experiment = experiment_of(result)
+                if experiment is None:
+                    raise ValueError("Report requires the source experiment")
             if experiment is None:
                 raise RuntimeError("nothing to report; call run() first")
-            return JsonReporter().render(experiment)
+            reporter = self._reporters.get(format, JsonReporter())
+            return reporter.render(experiment)
         result = result or self.last_result
         if result is None:
             raise RuntimeError("nothing to report; call run() first")
@@ -443,6 +457,17 @@ class Arena:
         if serve:
             serve_html(result, port=port, storage=self.storage)
         return html_path
+
+
+class _ExecutionMetric:
+    def __init__(self, name, function, evaluations):
+        self.name = name
+        self.function = function
+        self.evaluations = evaluations
+
+    def compute(self, solution):
+        checks = self.evaluations[solution.name].checks
+        return median(self.function(c.execution) for c in checks if c.status == Status.SUCCESS)
 
 
 class _SolutionEval:
@@ -610,8 +635,8 @@ def _evaluate_solution(
     cases: list[TestCase],
     ref_by_id: dict,
     config: RunConfig,
+    checker: Checker,
 ) -> _SolutionEval:
-    checker = CorrectnessChecker(spec)
     ev = _SolutionEval()
     first_failure: CheckResult | None = None
     first_case: TestCase | None = None
@@ -643,19 +668,19 @@ def _evaluate_solution(
                 first_failure = check
                 first_case = case
                 ev.error = check.reason or result.error
-                if check.status == Status.TIME_LIMIT_EXCEEDED:
-                    for leftover in cases[index + 1 :]:
-                        skipped = replace(
-                            result,
-                            test_id=leftover.id,
-                            status=Status.TIME_LIMIT_EXCEEDED,
-                            error="skipped after timeout",
-                            output=None,
-                        )
-                        ev.checks.append(
-                            CheckResult(skipped, Status.TIME_LIMIT_EXCEEDED, None, "skipped after timeout")
-                        )
-                    break
+            if check.status == Status.TIME_LIMIT_EXCEEDED:
+                for leftover in cases[index + 1 :]:
+                    skipped = replace(
+                        result,
+                        test_id=leftover.id,
+                        status=Status.SKIPPED,
+                        error="skipped after timeout",
+                        output=None,
+                    )
+                    ev.checks.append(
+                        CheckResult(skipped, Status.SKIPPED, None, "skipped after timeout")
+                    )
+                break
 
     ev.eligible = bool(ev.checks) and all(c.status == Status.SUCCESS for c in ev.checks)
     if first_failure is not None and first_case is not None:
@@ -673,7 +698,7 @@ def _shrink_failure(
     case: TestCase,
     failure: CheckResult,
     config: RunConfig,
-    checker: CorrectnessChecker,
+    checker: Checker,
 ) -> tuple[TestCase, CounterExample, CheckResult]:
     wanted = failure.status
 
